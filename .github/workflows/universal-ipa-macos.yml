@@ -77,7 +77,7 @@ concurrency:
 jobs:
   build:
     name: macOS - build iOS IPA + RomFS IMG
-    runs-on: groundbox-macos
+    runs-on: xcode-27
     timeout-minutes: 360
     env:
       TITLE_ID: ${{ inputs.title_id }}
