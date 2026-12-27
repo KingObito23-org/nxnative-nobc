@@ -9859,6 +9859,7 @@ static int span_has_nonfinite(const uint8_t *p, size_t n, void *ctx) {
 static int storage_has_nonfinite(const tex_t *t, id<MTLTexture> mt, const uint8_t *storage) {
     MTLPixelFormat pf = mt.pixelFormat;
     if (!storage_float_size(pf)) return 0;
+    if (nvn_fmt_bc((uint32_t)t->d.format)) return 0;   // no-bc: BC6H kept as RGBA16F: the storage holds blocks, whose bytes are not halves
     if (t->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET)) {
         int bw, bh, bpb = nvn_fmt_bpb(t->d.format, &bw, &bh);
         if (!bpb || bw != 1 || bh != 1) return 0;
@@ -37876,6 +37877,7 @@ static void copy_b2t(const p_copy_b2t *c, uint32_t size) {
         FILE *f = fopen(p, "wb"); if (f) { fwrite((const uint8_t *)sb.contents + mo, 1, img * nz, f); fclose(f); } } }
     uint32_t upf; int ubpp;
     if (is_astc4(t.pixelFormat) && nvn_fmt_bc((uint32_t)c->tex->d.format)) {   // No BC, BC1–3 stored as ASTC: the blocks in the source are transcoded on the CPU into a temporary buffer, then copied block-wise
+        nobc_src_wait(c->src, img * (size_t)nz);
         const uint8_t *src = [sb contents];
         if (!src) { RED_ONCE(49, "no BC: the CPU cannot read the source buffer of a buffer→texture copy"); return; }
         size_t ap = (size_t)((c->r.width + 3) / 4) * 16, aimg = ap * ((c->r.height + 3) / 4);
@@ -37888,6 +37890,7 @@ static void copy_b2t(const p_copy_b2t *c, uint32_t size) {
         return;
     }
     if (bc_unpack(c->tex->d.format, &upf, &ubpp)) {   // No BC: the compressed blocks in the source are decompressed on the CPU into a temporary buffer, then copied pixel-wise into the decompressed-format texture
+        nobc_src_wait(c->src, img * (size_t)nz);
         const uint8_t *src = [sb contents];
         if (!src) { RED_ONCE(49, "no BC: the CPU cannot read the source buffer of a buffer→texture copy"); return; }
         size_t up = (size_t)c->r.width * ubpp, uimg = up * c->r.height;

@@ -3,6 +3,7 @@
 //   sp_bc_astc_1to1, nobc_sparse_guard, nobc_sparse_made   the guard and the 1:1 path (2D BC2 / BC3 as ASTC 4x4 at 64 KB, tiles converted on upload by nobc_bc_to_astc)
 //   whole_* , sparse_placeholder, nobc_refuse              the budget on sparse textures made whole, and the placeholder of a refused one
 //   nobc_bc_to_astc                                        the tile / tail conversion (called from sp_tile)
+//   nobc_src_wait                                          not sparse: the wait of a buffer → texture copy whose BC source the GPU writes (called from copy_b2t's no-BC branches)
 // No other code of the branch is here: the DM_PROBE_SPARSE hook (nvn_sparse_probe.h) and the NvPkg::refused / NvSparse::bcastc fields stay in nvn_mtl.m.
 
 // BC2 / BC3 without BC, a 2D texture the game writes: stored as ASTC 4x4, whose Metal tile at 64 KB (256x256 texels of 16-byte blocks, probe_sparse_tiles: M1 Pro and A16) is NVN's, a block for a block
@@ -121,3 +122,15 @@ static int nobc_heap_refuse(uint64_t bytes, int is3d) {
     return 1;
 }
 static void nobc_heap_made(uint64_t bytes) { if (no_bc()) atomic_fetch_add(&g_sparse_heap_bytes, bytes); }
+
+// Before the CPU converts the BC blocks of a buffer → texture copy's source (copy_b2t): the GPU writes to it queued so far must have landed. Deferred ones are encoded first; a write of the open
+// command buffer or of a submission still running is waited for, as a CPU texture upload does (tex_cpu_wait). With BC the copy itself runs on the GPU, in order, and needs no wait; no kernel converts
+// every BC format, and games rarely write BC blocks on the GPU, so nothing is waited for otherwise. A range that sparse mappings give a second address cannot be matched with the writes noted: any write counts
+static void nobc_src_wait(uint64_t src, uint64_t n) {
+    sub_haz_span(src, n, SUB_HAZ_BUF_READ);
+    uint64_t f = mtl_gpu_write_fence_since(src, n, atomic_load_explicit(&g_done, memory_order_acquire));
+    if (!f && nvn_sparse_read_alias(src, src + n) && (drw_valid() ? g_ndrw != 0 : g_npend || g_nsbw || g_sbw_w.n || g_fence > g_done)) f = UINT64_MAX;
+    if (!f) return;
+    static _Atomic int once; if (!atomic_fetch_add(&once, 1)) MLOG("no-BC: a buffer→texture copy waits for the GPU to write its BC source (first case %#llx, %llu bytes)", (unsigned long long)src, (unsigned long long)n);
+    mtl_gpu_write_wait_fence(f);
+}

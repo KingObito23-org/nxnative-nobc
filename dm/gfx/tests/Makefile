@@ -504,6 +504,9 @@ sparse_heap_cap: $(OBJ_DIR)/t/sparse_heap_cap.m.o $(MTL_T_NOHLE_OBJ)
 # BC arrays and cubes uploaded without BC: one deswizzle for a run of layers, a conversion kernel job for each: not a t_ test, not in `make run`. Run by hand: ./nobc_layers_up
 nobc_layers_up: $(OBJ_DIR)/t/nobc_layers_up.m.o $(MTL_T_OBJ)
 	clang $(CFLAGS) -fobjc-arc -o $@ $^ $(FW)
+# The CPU's reads of BC blocks without BC: a buffer → texture copy whose source the GPU writes, and BC6H storage at first use: not a t_ test, not in `make run`. Run by hand: ./nobc_cpu_reads
+nobc_cpu_reads: $(OBJ_DIR)/t/nobc_cpu_reads.m.o $(MTL_T_NOHLE_OBJ)
+	clang $(CFLAGS) -fobjc-arc -o $@ $^ $(FW)
 # A probe, not a test (no t_ prefix: not in `make run`): the sparse tile shapes of this GPU, with no texture made and no GPU work. Run by hand: ./probe_sparse_tiles
 probe_sparse_tiles: probe_sparse_tiles.m
 	clang -O1 -g -Wall -fobjc-arc -o $@ probe_sparse_tiles.m -framework Foundation -framework Metal
