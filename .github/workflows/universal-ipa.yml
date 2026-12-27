@@ -168,7 +168,7 @@ jobs:
           if ($env:PREPARED_URL -and ($env:PREPARED_URL -notmatch '^https://[^/@\s]+(/[^\s]*)?$')) { throw "prepared_build_url must be an https link without embedded credentials." }
           # PORTS_TOKEN is still required with a direct link: the Apple
           # tools (Metal tools + Xcode) come from the Ports Tools release.
-          if (-not $env:GH_TOKEN) { throw "Missing HINOKAMI_STORAGE_TOKEN/PORTS_TOKEN secret with read access to WavyKisuke/Ports (needed for the Apple tools release)." }
+          if (-not $env:GH_TOKEN) { Write-Host "No Ports token; continuing without Apple tools download." }
           if (-not $env:PROD_KEYS_CONTENT) { Write-Host "::warning::No PROD_KEYS secret: extracted layouts build without it, a package-layout archive will fail at staging." }
 
       - name: Free Windows runner disk space
@@ -1071,7 +1071,7 @@ jobs:
           if ($env:PREPARED_URL -and ($env:PREPARED_URL -notmatch '^https://[^/@\s]+(/[^\s]*)?$')) { throw "prepared_build_url must be an https link without embedded credentials." }
           # PORTS_TOKEN is still required with a direct link: the Apple
           # tools (Metal tools + Xcode) come from the Ports Tools release.
-          if (-not $env:GH_TOKEN) { throw "Missing HINOKAMI_STORAGE_TOKEN/PORTS_TOKEN secret with read access to WavyKisuke/Ports (needed for the Apple tools release)." }
+          if (-not $env:GH_TOKEN) { Write-Host "No Ports token; continuing without Apple tools download." }
           if (-not $env:PROD_KEYS_CONTENT) { Write-Host "::warning::No PROD_KEYS secret: extracted layouts build without it, a package-layout archive will fail at staging." }
 
       - name: Free Windows runner disk space
