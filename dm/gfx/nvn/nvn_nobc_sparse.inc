@@ -3,6 +3,7 @@
 //   sp_bc_astc_1to1, nobc_sparse_guard, nobc_sparse_made   the guard and the 1:1 path (2D BC2 / BC3 as ASTC 4x4 at 64 KB, tiles converted on upload by nobc_bc_to_astc)
 //   whole_* , sparse_placeholder, nobc_refuse              the budget on sparse textures made whole, and the placeholder of a refused one
 //   nobc_bc_to_astc                                        the tile / tail conversion (called from sp_tile)
+//   nobc_src_wait                                          not sparse: the wait of a buffer → texture copy whose BC source the GPU writes (called from copy_b2t's no-BC branches)
 // No other code of the branch is here: the DM_PROBE_SPARSE hook (nvn_sparse_probe.h) and the NvPkg::refused / NvSparse::bcastc fields stay in nvn_mtl.m.
 
 // BC2 / BC3 without BC, a 2D texture the game writes: stored as ASTC 4x4, whose Metal tile at 64 KB (256x256 texels of 16-byte blocks, probe_sparse_tiles: M1 Pro and A16) is NVN's, a block for a block
@@ -99,7 +100,7 @@ static void nobc_whole_carry(id<MTLTexture> old, id<MTLTexture> nt) { NvWholeByt
 // unchanged. `scratch` (a tile's worth: the look's tile buffer, free once the tile is deswizzled) holds the result on its way back
 static void nobc_bc_to_astc(const tex_t *t, uint8_t *scratch, uint8_t *blocks, size_t pitch, uint32_t w, uint32_t h) {
     size_t n = pitch * ((h + 3) / 4);
-    if (n > SP_TILE || nvn_bc2astc((uint32_t)t->d.format, blocks, pitch, w, h, scratch, pitch)) { RED_ONCE(194, "sparse tile of format %#x not converted to ASTC (%ux%u texels, %zu bytes): left as it is", t->d.format, w, h, n); return; }
+    if (n > SP_TILE || nvn_bc2astc((uint32_t)t->d.format, blocks, pitch, w, h, scratch, pitch)) { RED_ONCE(208, "sparse tile of format %#x not converted to ASTC (%ux%u texels, %zu bytes): left as it is", t->d.format, w, h, n); return; }
     memcpy(blocks, scratch, n);
 }
 // A placement heap of `bytes` for sparse tiles, made when no free tile is left: 1 = do not make it (sp_slot / sp16_slot then give no tile, the log line RED_ONCE(144), and the tile stays unmapped and reads 0). Without BC
@@ -121,3 +122,15 @@ static int nobc_heap_refuse(uint64_t bytes, int is3d) {
     return 1;
 }
 static void nobc_heap_made(uint64_t bytes) { if (no_bc()) atomic_fetch_add(&g_sparse_heap_bytes, bytes); }
+
+// Before the CPU converts the BC blocks of a buffer → texture copy's source (copy_b2t): the GPU writes to it queued so far must have landed. Deferred ones are encoded first; a write of the open
+// command buffer or of a submission still running is waited for, as a CPU texture upload does (tex_cpu_wait). With BC the copy itself runs on the GPU, in order, and needs no wait; no kernel converts
+// every BC format, and games rarely write BC blocks on the GPU, so nothing is waited for otherwise. A range that sparse mappings give a second address cannot be matched with the writes noted: any write counts
+static void nobc_src_wait(uint64_t src, uint64_t n) {
+    sub_haz_span(src, n, SUB_HAZ_BUF_READ);
+    uint64_t f = mtl_gpu_write_fence_since(src, n, atomic_load_explicit(&g_done, memory_order_acquire));
+    if (!f && nvn_sparse_read_alias(src, src + n) && (drw_valid() ? g_ndrw != 0 : g_npend || g_nsbw || g_sbw_w.n || g_fence > g_done)) f = UINT64_MAX;
+    if (!f) return;
+    static _Atomic int once; if (!atomic_fetch_add(&once, 1)) MLOG("no-BC: a buffer→texture copy waits for the GPU to write its BC source (first case %#llx, %llu bytes)", (unsigned long long)src, (unsigned long long)n);
+    mtl_gpu_write_wait_fence(f);
+}

@@ -27,8 +27,8 @@ void front_web_shot(const char *path) { (void)path; }
 int dm_amiibo_scan(const char *path) { (void)path; return 0; }
 void dm_amiibo_remove(void) {}
 // The controller applet's prompt (front.h): -1 is no window; a test sets the answer and the players that join while it is up
-static int g_prompt_answer = -1, g_prompt_calls, g_prompt_min, g_prompt_max; static uint32_t g_prompt_join;
-int front_ctrl_support(int min, int max) { g_prompt_calls++; g_prompt_min = min; g_prompt_max = max; if (g_prompt_join) dm_pad_players(g_prompt_join); return g_prompt_answer; }
+static int g_prompt_answer = -1, g_prompt_calls, g_prompt_min, g_prompt_max; static uint32_t g_prompt_join; static void (*g_prompt_check)(void);
+int front_ctrl_support(int min, int max) { g_prompt_calls++; g_prompt_min = min; g_prompt_max = max; if (g_prompt_check) g_prompt_check(); if (g_prompt_join) dm_pad_players(g_prompt_join); return g_prompt_answer; }
 
 static int checks, fails, g_mode = 1, g_signals;
 static void *g_signalled;
@@ -2390,6 +2390,370 @@ static void t_resort_split(void) {
     CHECK(atomic_load(&g_seats) == SEATS_HOME, "every player on their own npad at the end");
 }
 
+// The npad each half of a split Joy-Con pair is on, while other controllers come and go. SetNpadJoyAssignmentModeSingle tells the game that npad once, so it must stay the same
+// person's until the pair is one controller again or that Joy-Con leaves. The controllers take their players from the front ends' own slots (pad_slots.h), each holds a button of its
+// own, and what counts is the npad on which the game reads that button
+static pad_slots g_fe;
+static char g_fe_pad[DM_PLAYERS + 1];   // controllers stand in as distinct addresses; 0 is the Joy-Con pair
+enum { BTN_LEFT_HALF = DM_BTN_UP, BTN_RIGHT_HALF = DM_BTN_A };
+static const uint64_t fe_btn[DM_PLAYERS + 1] = {BTN_LEFT_HALF | BTN_RIGHT_HALF, DM_BTN_ZL, DM_BTN_ZR, DM_BTN_PLUS, DM_BTN_MINUS, DM_BTN_LS, DM_BTN_RS, DM_BTN_L, DM_BTN_B};
+static int fe_join(int n) {
+    char name[16]; snprintf(name, sizeof name, "Pad %d", n);
+    int p = pad_slot_take(&g_fe, &g_fe_pad[n], name);
+    dm_pad_players(pad_slot_mask(&g_fe));
+    if (p >= 0) dm_pad_set_player(p, fe_btn[n], 0, 0, 0, 0);
+    return p;
+}
+static void fe_leave(int n) { int p = pad_slot_free(&g_fe, &g_fe_pad[n]); dm_pad_set_player(p, 0, 0, 0, 0, 0); dm_pad_players(pad_slot_mask(&g_fe)); }
+static int npad_pressing(uint64_t b) {   // the No. (from 1) of the npad the game reads button b on; 0 for none, -1 for two
+    int no = 0;
+    for (uint32_t id = 0; id < DM_PLAYERS; id++) {
+        uint32_t st = h_hid_GetStyle(&id) & (STYLE_FULLKEY | STYLE_JOYDUAL | STYLE_JOYLEFT | STYLE_JOYRIGHT);
+        if (st && (npad_of(id, st & -st).buttons & b)) no = no ? -1 : (int)id + 1;
+    }
+    return no;
+}
+static int seen_at(int left, int right, int a, int b) { return npad_pressing(BTN_LEFT_HALF) == left && npad_pressing(BTN_RIGHT_HALF) == right && npad_pressing(fe_btn[1]) == a && npad_pressing(fe_btn[2]) == b; }
+static void fe_pair_split(void) {   // a pair on player 1, split by the game
+    dm_joy_attach(0, 0); dm_pad_players(1); pad_slots_reset(&g_fe); fe_join(0);
+    dm_joy_attach(0, 3); dm_joy_set(0, 0, BTN_LEFT_HALF, 0, 0); dm_joy_set(0, 1, BTN_RIGHT_HALF, 0, 0);
+    h_hid_JoySingle(&(uint32_t){0});
+}
+// What the game reads on No2 between the front end's report of a new controller and the style events that follow it (dm_pad_players takes g_style_lock for each)
+static uint32_t g_mid_style, g_mid_calls;
+static void mid_read(void) { g_mid_calls++; g_mid_style = h_hid_GetStyle(&(uint32_t){1}); }
+static void mid_join(void) { lock_turn = mid_read; }
+static int g_prompt_seen_ok;
+static void prompt_check_unbench(void) { g_prompt_seen_ok = seen_at(1, 2, 3, 0); }
+static _Atomic int g_swap_stop;
+static void *swap_seats_thread(void *arg) {
+    (void)arg;
+    while (!atomic_load_explicit(&g_swap_stop, memory_order_relaxed)) {
+        uint64_t s = atomic_load(&g_seats), n;
+        do n = seats_trade(s, 0, 1, SEATS_ALL); while (!atomic_compare_exchange_weak(&g_seats, &s, n));
+    }
+    return NULL;
+}
+static void t_split_half_npad(void) {
+    static uint8_t ev[4][0x40]; uint32_t no2 = 1, other = 9;
+    g_mode = 1; ids((uint32_t[]){0, 1, 2, 3, NPAD_HANDHELD}, 5); h_hid_SetStyles(0x1f); h_hid_HoldType(1);
+    // Two people share a pair, then a third controller joins
+    fe_pair_split();
+    CHECK(h_hid_JoySingleOut(&other, &(uint32_t){0}, 0) && other == 1 && seen_at(1, 2, 0, 0), "a split pair: the left Joy-Con on No1, the right one on No2, and the game is told No2");
+    for (uint32_t i = 0; i < 4; i++) h_hid_BindStyleEv(&i, ev[i], 0);
+    uint32_t style = h_hid_GetStyle(&no2); g_signals = 0; g_signalled = NULL;
+    turn_mutex = &g_style_lock; lock_turn = mid_join;
+    CHECK(fe_join(1) == 1, "a third controller: the front end's second slot");
+    lock_turn = NULL; CHECK(g_mid_calls == 1 && g_mid_style == style, "a game thread that reads No2 while it joins never sees another controller there");
+    CHECK(seen_at(1, 2, 3, 0), "a third controller joins: the right Joy-Con stays on No2, the new controller is on No3");
+    CHECK(h_hid_GetStyle(&no2) == style && h_hid_GetJoyAssign(&no2) == 1 && h_hid_GetJoyAssign(&(uint32_t){2}) == 0, "and No2 is still a single JoyRight, No3 a whole controller");
+    CHECK(g_signals == 1 && g_signalled == ev[2], "and only No3's style event is signalled");
+    CHECK(dm_joy_npad(0, 1) == 1 && dm_player_npad(1) == 2 && dm_players_reported() == 3, "and the numbers for the player lights say so");
+    // A controller that was there first leaves
+    fe_leave(1); fe_pair_split(); h_hid_JoyDual(&(uint32_t){0}); fe_join(1); h_hid_JoySingle(&(uint32_t){0});
+    CHECK(seen_at(1, 3, 2, 0), "a pair split beside a second controller: the right Joy-Con on No3");
+    style = h_hid_GetStyle(&(uint32_t){2}); g_signals = 0; g_signalled = NULL;
+    fe_leave(1);
+    CHECK(seen_at(1, 3, 0, 0) && h_hid_GetStyle(&(uint32_t){2}) == style, "the second controller leaves: the right Joy-Con stays on No3");
+    CHECK(g_signals == 1 && g_signalled == ev[1], "and only No2's style event is signalled");
+    fe_join(1);
+    CHECK(seen_at(1, 3, 2, 0), "it comes back: on No2 again");
+    // The pair is one controller again: the others stay, and the next one to join gets the free npad
+    fe_leave(1); fe_pair_split(); fe_join(1); fe_join(2);
+    CHECK(seen_at(1, 2, 3, 4), "a third and a fourth controller: No3 and No4");
+    h_hid_JoyDual(&(uint32_t){0});
+    CHECK(seen_at(1, 1, 3, 4), "the pair is one controller again: the others stay on No3 and No4");
+    fe_join(3); CHECK(npad_pressing(fe_btn[3]) == 2 && seen_at(1, 1, 3, 4), "the next controller takes No2, the free one");
+    fe_leave(3); int32_t info[2]; int8_t arg[8] = {1, 4};
+    CHECK(h_hid_ShowCtrl(info, arg) == RES_OK && info[0] == 3 && seen_at(1, 1, 2, 3), "the controller applet numbers the players anew: No1 to No3");
+    fe_leave(2); fe_leave(1); fe_join(1); CHECK(seen_at(1, 1, 2, 0), "and a controller that comes back after the pair joined is on its own npad again");
+    // Both pairs of two players are split, and a controller joins
+    fe_leave(1); fe_pair_split(); fe_join(1); dm_pad_set_player(1, 0, 0, 0, 0, 0); dm_joy_attach(1, 3); dm_joy_set(1, 0, DM_BTN_MINUS, 0, 0); dm_joy_set(1, 1, DM_BTN_PLUS, 0, 0);
+    h_hid_JoySingle(&(uint32_t){2});
+    CHECK(seen_at(1, 2, 0, 0) && npad_pressing(DM_BTN_MINUS) == 3 && npad_pressing(DM_BTN_PLUS) == 4, "two split pairs: No1 and No2, No3 and No4");
+    ids((uint32_t[]){0, 1, 2, 3, 4, NPAD_HANDHELD}, 6); fe_join(2);
+    CHECK(seen_at(1, 2, 0, 5) && npad_pressing(DM_BTN_MINUS) == 3 && npad_pressing(DM_BTN_PLUS) == 4, "a fifth controller: on No5, the halves stay");
+    // Handheld mode and back: player 1's pair is on the console, the others keep their npads
+    g_mode = 0; dm_hid_opmode_changed();
+    CHECK(npad_pressing(DM_BTN_MINUS) == 3 && npad_pressing(DM_BTN_PLUS) == 4 && seen_at(0, 0, 0, 5) && !h_hid_GetStyle(&(uint32_t){1}), "handheld mode: the others stay, player 1's pair is one controller on Handheld");
+    g_mode = 1; dm_hid_opmode_changed();
+    CHECK(npad_pressing(DM_BTN_MINUS) == 3 && npad_pressing(DM_BTN_PLUS) == 4 && seen_at(1, 2, 0, 5), "docked again: everyone where they were");
+    dm_joy_attach(1, 0); dm_joy_set(1, 0, 0, 0, 0); dm_joy_set(1, 1, 0, 0, 0); fe_leave(1); fe_leave(2);
+    // While the pair counts as one its second npad is free: whoever took it stays, and the half gets the next one
+    fe_pair_split(); h_hid_SetStyles(0x1); fe_join(1);
+    CHECK(seen_at(1, 1, 2, 0), "a game without Joy-Con styles: the pair is one controller, the next one on No2");
+    h_hid_SetStyles(0x1f); CHECK(seen_at(1, 3, 2, 0), "with Joy-Con styles again: the right Joy-Con on No3");
+    // Fewer npads supported: a controller that finds no free one is not used until there is one, and the half stays
+    fe_leave(1); fe_pair_split(); ids((uint32_t[]){0, 1, NPAD_HANDHELD}, 3); fe_join(1);
+    CHECK(seen_at(1, 2, 0, 0) && dm_players_reported() == 2, "a game for two: the split pair is both players, a third controller is not used");
+    h_hid_JoyDual(&(uint32_t){0}); CHECK(seen_at(1, 1, 2, 0), "the pair is one controller again: the third controller is player 2");
+    ids((uint32_t[]){0, 1, 2, 3, NPAD_HANDHELD}, 5); fe_leave(1); fe_pair_split(); fe_join(1); fe_join(2); h_hid_JoyDual(&(uint32_t){0}); fe_leave(1);
+    CHECK(seen_at(1, 1, 0, 4), "a controller that joined beside two halves and another one: on No4");
+    ids((uint32_t[]){0, 1, NPAD_HANDHELD}, 3); CHECK(seen_at(1, 1, 0, 2), "a game for two: it is player 2 on No2");
+    arg[1] = 2; CHECK(h_hid_ShowCtrl(info, arg) == RES_OK && info[0] == 2 && seen_at(1, 1, 0, 2), "and still is after the controller applet");
+    ids((uint32_t[]){0, 1, 2, 3, NPAD_HANDHELD}, 5); fe_leave(2); fe_join(1); h_hid_JoySingle(&(uint32_t){0}); fe_leave(1);
+    ids((uint32_t[]){0, NPAD_HANDHELD}, 2); CHECK(seen_at(1, 0, 0, 0), "one npad supported: the right Joy-Con is not shown");
+    ids((uint32_t[]){0, 1, 2, 3, NPAD_HANDHELD}, 5); CHECK(seen_at(1, 3, 0, 0), "four again: it is back on No3");
+    ids((uint32_t[]){0, 1, NPAD_HANDHELD}, 3); CHECK(seen_at(1, 2, 0, 0), "No3 not supported and No2 free: on No2");
+    ids((uint32_t[]){0, 1, 2, 3, NPAD_HANDHELD}, 5); CHECK(seen_at(1, 2, 0, 0), "and it stays there");
+    // The game swaps the halves (SwapNpadAssignment), then a controller joins and one leaves
+    h_hid_Swap(&(uint32_t){0}, &(uint32_t){1}); fe_join(1); CHECK(seen_at(2, 1, 3, 0), "swapped halves, a controller joins: both stay");
+    fe_leave(1); CHECK(seen_at(2, 1, 0, 0), "and when it leaves");
+    h_hid_Swap(&(uint32_t){0}, &(uint32_t){3}); CHECK(seen_at(2, 4, 0, 0), "the half swapped onto an empty npad: it goes there");
+    // The person on the right Joy-Con holds SL + SR: it is a controller of its own (the front end takes it out of the pair, then gives it a slot), still No2
+    fe_pair_split(); dm_joy_set(0, 1, 0, 0, 0); dm_joy_attach(0, 1 | DM_JOY_ALONE); int own = pad_slot_take(&g_fe, &g_fe_pad[1], "Pad 1"); dm_pad_players(pad_slot_mask(&g_fe));
+    dm_joy_attach(own, 2 | DM_JOY_ALONE); dm_joy_set(own, 1, BTN_RIGHT_HALF, 0, 0); CHECK(seen_at(1, 2, 0, 0), "split on the controllers: the same two npads");
+    dm_joy_attach(own, 0); dm_joy_set(own, 1, 0, 0, 0); fe_leave(1);
+    // The controller applet: it splits a pair for more players and waits, a controller joins its prompt; canceled, the pair is one again and the controller player 2
+    fe_pair_split(); arg[0] = 3; arg[1] = 4; h_hid_JoyDual(&(uint32_t){0}); pad_slot_take(&g_fe, &g_fe_pad[1], "Pad 1"); g_prompt_join = pad_slot_mask(&g_fe); g_prompt_answer = 1;
+    CHECK(h_hid_ShowCtrl(info, arg) == RES_OK && info[0] == 3, "the applet for three: a split pair and a controller that joined the prompt");
+    dm_pad_set_player(1, fe_btn[1], 0, 0, 0, 0); CHECK(seen_at(1, 2, 3, 0), "the halves on No1 and No2, the controller on No3");
+    arg[0] = arg[1] = 1; g_prompt_join = 0; CHECK(h_hid_ShowCtrl(info, arg) == RES_OK && info[0] == 1 && !h_hid_GetStyle(&(uint32_t){1}), "for one player: the pair is one controller, the other is left out");
+    arg[0] = arg[1] = 2; CHECK(h_hid_ShowCtrl(info, arg) == RES_OK && info[0] == 2 && seen_at(1, 1, 2, 0), "for two: the controller left out before is player 2 on No2");
+    fe_leave(1); arg[0] = 4; arg[1] = 4; pad_slot_take(&g_fe, &g_fe_pad[1], "Pad 1"); g_prompt_join = pad_slot_mask(&g_fe); g_prompt_answer = 0;
+    CHECK(h_hid_ShowCtrl(info, arg) == RES_CTRL_CANCELED, "the applet for four, canceled after a controller joined");
+    dm_pad_set_player(1, fe_btn[1], 0, 0, 0, 0); CHECK(seen_at(1, 1, 2, 0), "the pair is one controller again, the other is on No2");
+    g_prompt_join = 0; g_prompt_answer = -1;
+    // Unbenching a controller while a split half sits on its old npad moves the controller first (no collision during the prompt, no inflated count in a 2-player game)
+    fe_leave(1); ids((uint32_t[]){0, 1, NPAD_HANDHELD}, 3); fe_pair_split(); h_hid_JoyDual(&(uint32_t){0}); fe_join(1);
+    arg[0] = arg[1] = 1; CHECK(h_hid_ShowCtrl(info, arg) == RES_OK && info[0] == 1, "2-player game: bench player 2");
+    h_hid_JoySingle(&(uint32_t){0}); CHECK(seen_at(1, 2, 0, 0), "split half takes No2 while player 2 is benched");
+    arg[0] = 3; arg[1] = 4; g_prompt_answer = 0;
+    CHECK(h_hid_ShowCtrl(info, arg) == RES_CTRL_CANCELED && info[0] == 2 && seen_at(1, 2, 0, 0), "unbenching on 2 supported npads does not double-count No2 or displace the split half");
+    ids((uint32_t[]){0, 1, 2, 3, NPAD_HANDHELD}, 5); fe_leave(1); fe_pair_split(); h_hid_JoyDual(&(uint32_t){0}); fe_join(1);
+    arg[0] = arg[1] = 1; CHECK(h_hid_ShowCtrl(info, arg) == RES_OK && info[0] == 1, "4-player game: bench player 2");
+    h_hid_JoySingle(&(uint32_t){0}); CHECK(seen_at(1, 2, 0, 0), "4-player game: split half takes No2");
+    arg[0] = 4; arg[1] = 4; g_prompt_seen_ok = 0; g_prompt_check = prompt_check_unbench; g_prompt_answer = 0;
+    CHECK(h_hid_ShowCtrl(info, arg) == RES_CTRL_CANCELED && g_prompt_seen_ok && seen_at(1, 2, 3, 0), "unbenching settles player 2 onto No3 before the controller prompt runs");
+    g_prompt_check = NULL; g_prompt_answer = -1;
+    // split_end clears all matching half nibbles atomically even while npads swap concurrently
+    h_hid_JoyDual(&(uint32_t){0});
+    {
+        pthread_t th; int stranded = 0; atomic_store(&g_swap_stop, 0);
+        pthread_create(&th, NULL, swap_seats_thread, NULL);
+        for (int i = 0; i < 2000; i++) {
+            uint64_t s = atomic_load(&g_seats), n;
+            do n = (s & ~(15ull << 36)) | (8ull << 36); while (!atomic_compare_exchange_weak(&g_seats, &s, n));
+            split_end(0);
+            if (atomic_load(&g_seats) >> 32) { stranded = 1; break; }
+        }
+        atomic_store(&g_swap_stop, 1); pthread_join(th, NULL);
+        atomic_store(&g_seats, SEATS_HOME);
+        CHECK(!stranded, "split_end never leaves a split half stranded under concurrent npad swaps");
+    }
+    // Eight players: every npad is taken
+    fe_leave(1); fe_pair_split(); ids((uint32_t[]){0, 1, 2, 3, 4, 5, 6, 7}, 8);
+    for (int i = 1; i < DM_PLAYERS - 1; i++) { fe_join(i); CHECK(npad_pressing(fe_btn[i]) == i + 2, "a controller beside a split pair: the next npad"); }
+    CHECK(npad_pressing(BTN_RIGHT_HALF) == 2, "six controllers and a split pair: the right Joy-Con on No2");
+    for (int i = 1; i < DM_PLAYERS - 1; i++) fe_leave(i);
+    CHECK(npad_pressing(BTN_RIGHT_HALF) == 2, "all gone again: still on No2");
+
+    h_hid_JoyDual(&(uint32_t){0}); dm_joy_attach(0, 0); dm_joy_set(0, 0, 0, 0, 0); dm_joy_set(0, 1, 0, 0, 0); dm_pad_players(1);
+    for (int i = 0; i < 4; i++) g_style_ev[i] = NULL;
+    CHECK(!((uint64_t)atomic_load(&g_seats) >> 32), "no half is left on an npad");
+    h_hid_HoldType(0); h_hid_SetStyles(0xffffffffu); ids((uint32_t[]){0, 1, 2, 3}, 4);
+}
+
+static int count_substr(const char *hay, const char *needle) {
+    int n = 0; size_t len = strlen(needle);
+    if (!len) return 0;
+    for (const char *p = hay; (p = strstr(p, needle)) != NULL; p += len) n++;
+    return n;
+}
+// DM_IMU_LOG=<n> also logs Switch 1 six-axis setup calls (handles, start, stop, zero-drift: first 8 each, then every n-th) and GetSixAxisSensorStates / GetSixAxisSensorState
+// answers (connected and disconnected on separate counters), and imu_env_reread() reloads DM_IMU_LOG live (as DM_CTL "env DM_IMU_LOG=..." does).
+static void t_six_log(void) {
+    g_mode = 1; dm_pad_players(1); ids((uint32_t[]){0, NPAD_HANDHELD}, 2); h_hid_SetStyles(0x7); g_phone_mode = 0;
+    dm_motion_clear(0); dm_motion_clear_hid(0); hwm_clear();
+    guest_now = motion_now = 50000000000ull;
+
+    FILE *capture = tmpfile(); int saved = dup(STDERR_FILENO);
+    CHECK(capture && saved >= 0, "six log: capture stderr");
+    if (!capture || saved < 0) { if (capture) fclose(capture); if (saved >= 0) close(saved); return; }
+
+    uint32_t id = 0, hh_id = NPAD_HANDHELD, hs[2] = {0}, h_disc = 0x2004;
+    SixAxisState st[2]; int mode = 2;
+
+    // 1) Off by default: no six-axis lines emitted.
+    unsetenv("DM_IMU_LOG"); imu_env_reread();
+    fflush(stderr); int redir = dup2(fileno(capture), STDERR_FILENO);
+    CHECK(redir >= 0, "six log: redirect stderr (off)");
+    if (redir >= 0) {
+        CHECK(h_hid_SixHandles(hs, 1, &id, STYLE_FULLKEY) == 1, "six log off: handles unchanged");
+        h_hid_SixStart(&hs[0]); h_hid_GyroSet(&hs[0], &mode);
+        CHECK(h_hid_SixStates(st, 2, &hs[0]) == 2, "six log off: states unchanged");
+        CHECK(h_hid_SixStates(st, 2, &h_disc) == 0, "six log off: disconnected unchanged");
+        h_hid_SixStop(&hs[0]);
+        fflush(stderr); CHECK(dup2(saved, STDERR_FILENO) >= 0, "six log off: restore stderr");
+        int rewound = fseek(capture, 0, SEEK_SET) == 0;
+        CHECK(rewound, "six log off: seek capture");
+        if (rewound) {
+            char buf[4096]; size_t n = fread(buf, 1, sizeof buf - 1, capture); buf[n] = 0;
+            CHECK(!strstr(buf, "six "), "six log off: emits no six-axis diagnostic lines");
+        }
+    }
+    fclose(capture);
+
+    // 2) Enabled via imu_env_reread() (DM_IMU_LOG=3): startup burst + throttling, connected live/synthetic + disconnected on independent counters, null safety.
+    capture = tmpfile(); CHECK(capture != NULL, "six log: second capture file");
+    if (capture) {
+        setenv("DM_IMU_LOG", "3", 1); imu_env_reread();
+        fflush(stderr); redir = dup2(fileno(capture), STDERR_FILENO);
+        CHECK(redir >= 0, "six log: redirect stderr (on)");
+        if (redir >= 0) {
+            // Setup burst (8) + throttling (calls 8..13 -> only 9 and 12 log -> 8 + 2 = 10 lines total).
+            CHECK(h_hid_SixHandles(hs, 1, &id, STYLE_FULLKEY) == 1 && hs[0] == 0x3, "six log: 1 handle for FullKey");
+            CHECK(h_hid_SixHandles(hs, 2, &id, STYLE_JOYDUAL) == 2 && hs[0] == 0x5 && hs[1] == 0x10005, "six log: 2 handles for JoyDual");
+            CHECK(h_hid_SixHandles(hs, 1, &id, 0) == 0, "six log: 0 handles for empty style");
+            CHECK(h_hid_SixHandles(NULL, 1, &id, STYLE_FULLKEY) == 0, "six log: null handle buffer safe");
+            for (int i = 0; i < 10; i++) h_hid_SixHandles(hs, 1, &hh_id, STYLE_HANDHELD);
+            uint32_t fk = 0x3;
+            h_hid_SixStart(&fk); h_hid_SixStart(NULL);
+            h_hid_GyroSet(&fk, &mode); h_hid_GyroSet(NULL, NULL);
+            h_hid_SixStop(&fk); h_hid_SixStop(NULL);
+
+            // Synthetic connected read #0 (logged), then disconnected reads #0..#2 (#0 logged, must not shift connected cadence),
+            // then connected reads #1, #2 (skipped) and live connected read #3 (logged with non-zero yaw + pitch).
+            CHECK(h_hid_SixStates(st, 2, &fk) == 2, "six log: synthetic states");
+            for (int i = 0; i < 3; i++) CHECK(h_hid_SixStates(st, 2, &h_disc) == 0, "six log: disconnected states");
+            CHECK(h_hid_SixStates(st, 2, &fk) == 2, "six log: connected #1");
+            h_hid_SixState(&st[0], &fk);   // connected #2 via singular GetSixAxisSensorState
+            float a[3] = {0, 0, -1}, w[3] = {0, 0, (float)M_PI};   // +0.5 rev/s yaw
+            for (int i = 0; i < 4; i++) {
+                motion_now += 5000000ull; guest_now = motion_now;
+                dm_motion_set_hid(0, a, w, motion_now);
+            }
+            CHECK(h_hid_SixStates(st, 2, &fk) == 2 && fabsf(st[0].gyro[2] - 0.5f) < 1e-3f, "six log: live connected #3");
+            CHECK(h_hid_SixStates(NULL, 1, &fk) == 0, "six log: null state buffer safe");
+
+            // Reload DM_IMU_LOG=0 live via imu_env_reread(): stops emitting.
+            setenv("DM_IMU_LOG", "0", 1); imu_env_reread();
+            h_hid_SixHandles(hs, 1, &id, STYLE_FULLKEY);
+            h_hid_SixStates(st, 2, &fk);
+
+            fflush(stderr); CHECK(dup2(saved, STDERR_FILENO) >= 0, "six log: restore stderr");
+            int rewound = fseek(capture, 0, SEEK_SET) == 0;
+            CHECK(rewound, "six log: seek capture");
+            if (rewound) {
+                char buf[8192]; size_t n = fread(buf, 1, sizeof buf - 1, capture); buf[n] = 0;
+                CHECK(count_substr(buf, "six handles ") == 10, "six log: handles logs first 8 calls then every 3rd (10 of 14)");
+                CHECK(strstr(buf, "six handles id=0 style=0x1 (active=0x1) n=1 -> k=1 [0x3]") != NULL, "six log: 1-handle line");
+                CHECK(strstr(buf, "six handles id=0 style=0x4 (active=0x1) n=2 -> k=2 [0x5, 0x10005]") != NULL, "six log: 2-handle line");
+                CHECK(strstr(buf, "six handles id=0 style=0 (active=0x1) n=1 -> k=0") != NULL, "six log: 0-handle line");
+                CHECK(strstr(buf, "six start h=0x3 (connected=1)") != NULL && strstr(buf, "six start h=0 (connected=0)") != NULL, "six log: start logged and null-safe");
+                CHECK(strstr(buf, "six zerodrift h=0x3 mode=2") != NULL && strstr(buf, "six zerodrift h=0 mode=-1") != NULL, "six log: zerodrift logged and null-safe");
+                CHECK(strstr(buf, "six stop h=0x3") != NULL && strstr(buf, "six stop h=0") != NULL, "six log: stop logged and null-safe");
+                CHECK(count_substr(buf, "six out h=0x2004 n=2 disconnected (style 0)") == 1, "six log: disconnected logs every 3rd on its own counter");
+                CHECK(count_substr(buf, "six out h=0x3 ") == 2, "six log: connected logs calls #0 and #3 (unaffected by disconnected calls)");
+                CHECK(strstr(buf, "six out h=0x3 n=2 s=9999..10000 acc +0.000 +0.000 -1.000 G gyro +0.000 +0.000 +0.000 rev/s ang +0.000 +0.000 +0.000 rev dir (+1.000,+0.000,+0.000) (-0.000,+1.000,+0.000) (+0.000,+0.000,+1.000) synthetic (0 held, delay 0.0 ms)") != NULL,
+                      "six log: synthetic six out fields and format");
+                CHECK(strstr(buf, "gyro +0.000 +0.000 +0.500 rev/s") != NULL && strstr(buf, " live (") != NULL,
+                      "six log: live six out carries yaw gyro and live tag");
+            }
+        }
+        fclose(capture);
+    }
+    close(saved);
+    unsetenv("DM_IMU_LOG"); imu_env_reread();
+    dm_motion_clear_hid(0); h_hid_SetStyles(0xffffffffu); ids((uint32_t[]){0, 1, 2, 3, NPAD_HANDHELD}, 5);
+    hwm_clear(); guest_now = motion_now = 1000000000ull; g_phone_mode = -1;
+}
+
+// Handheld mode: a controller applet request outside single mode, or for styles without Handheld, takes player 1 off the console and onto No1; one that takes Handheld puts it back
+static void t_off_rails(void) {
+    static uint8_t e0[0x40], eh[0x40]; int32_t info[2]; int8_t arg[8] = {1, 1, 0, 1}; const uint32_t no1 = 0, hh = NPAD_HANDHELD;
+    g_mode = 0; ids((uint32_t[]){0, 1, NPAD_HANDHELD}, 3); dm_pad_players(1); h_hid_SetStyles(0x1a); dm_hid_opmode_changed();
+    h_hid_BindStyleEv(&no1, e0, 0); h_hid_BindStyleEv(&hh, eh, 0);
+    arg[5] = 1; g_signals = 0;
+    CHECK(h_hid_ShowCtrl(info, arg) == RES_OK && info[0] == 1 && info[1] == NPAD_HANDHELD && g_signals == 0, "single mode takes Handheld: nothing moves");
+    arg[5] = 0;
+    CHECK(h_hid_ShowCtrl(info, arg) == RES_OK && info[0] == 1 && info[1] == 0, "outside single mode: player 1 is selected on No1");
+    CHECK(g_signals == 2 && h_hid_GetStyle(&hh) == 0 && h_hid_GetStyle(&no1) == STYLE_JOYRIGHT, "Handheld is empty and No1 holds a single Joy-Con, both signalled");
+    CHECK(dm_player_npad(0) == 0, "player 1's npad is No1");
+    dm_pad_set_player(0, DM_BTN_A, 0, 0, 0, 0);
+    CHECK(npad_of(0, STYLE_JOYRIGHT).attributes && buttons_of(0, STYLE_JOYRIGHT), "its buttons are read there");
+    dm_pad_set_player(0, 0, 0, 0, 0, 0); buttons_of(0, STYLE_JOYRIGHT);
+    CHECK(!six_connected(0x4 | NPAD_HANDHELD << 8) && six_connected(0x10007), "six-axis follows player 1 to No1; disconnected Handheld sensor is not connected");
+    g_signals = 0; CHECK(h_hid_ShowCtrl(info, arg) == RES_OK && info[1] == 0 && g_signals == 0, "asked again: the same answer, nothing changes");
+    h_hid_SetStyles(0x1f); CHECK(h_hid_GetStyle(&no1) == STYLE_FULLKEY && h_hid_GetStyle(&hh) == 0, "wider styles: still off the console, a whole controller");
+    arg[5] = 1; CHECK(h_hid_ShowCtrl(info, arg) == RES_OK && info[1] == NPAD_HANDHELD && h_hid_GetStyle(&no1) == 0, "single mode again: back on Handheld");
+    h_hid_SetStyles(0x18); CHECK(h_hid_ShowCtrl(info, arg) == RES_OK && info[1] == 0, "styles without Handheld: No1, in single mode too");
+    h_hid_SetStyles(STYLE_HANDHELD); CHECK(h_hid_GetStyle(&hh) == STYLE_HANDHELD, "a game that takes only Handheld: back on the console");
+    arg[5] = 0; CHECK(h_hid_ShowCtrl(info, arg) == RES_OK && info[1] == NPAD_HANDHELD, "and it stays there whatever the applet asks");
+    h_hid_SetStyles(0x1f); arg[0] = arg[1] = 2; g_signals = 0;
+    CHECK(h_hid_ShowCtrl(info, arg) == RES_CTRL_CANCELED && info[1] == NPAD_HANDHELD && g_signals == 0, "too few players, canceled: player 1 keeps its npad without spurious signals");
+    // Tabletop 2P with a physical Joy-Con pair: moves off rails and splits; canceled 3P request restores Handheld and rejoins
+    dm_joy_attach(0, 3);
+    arg[0] = arg[1] = 3;
+    CHECK(h_hid_ShowCtrl(info, arg) == RES_CTRL_CANCELED && info[1] == NPAD_HANDHELD && h_hid_GetStyle(&hh) == STYLE_HANDHELD && !atomic_load(&g_pair_split),
+          "too few players even after pair split, canceled: back on Handheld and pair rejoined");
+    arg[0] = arg[1] = 2;
+    CHECK(h_hid_ShowCtrl(info, arg) == RES_OK && info[0] == 2 && info[1] == 0 && h_hid_GetStyle(&no1) == STYLE_JOYLEFT && h_hid_GetStyle(&(uint32_t){1}) == STYLE_JOYRIGHT,
+          "tabletop 2P with a Joy-Con pair: off rails and split across No1 and No2");
+    dm_joy_attach(0, 0);
+    arg[0] = arg[1] = 1; h_hid_ShowCtrl(info, arg); g_mode = 1; dm_hid_opmode_changed(); g_mode = 0; dm_hid_opmode_changed();
+    CHECK(h_hid_GetStyle(&hh) == STYLE_HANDHELD && h_hid_GetStyle(&no1) == 0, "docked and back: on Handheld again");
+    h_hid_ShowCtrl(info, arg); ids((uint32_t[]){NPAD_HANDHELD}, 1); CHECK(h_hid_GetStyle(&hh) == STYLE_HANDHELD, "No1 no longer supported: back on Handheld");
+    g_mode = 1; dm_hid_opmode_changed(); ids((uint32_t[]){0, 1, NPAD_HANDHELD}, 3); h_hid_SetStyles(0xffffffffu);
+}
+
+// A Joy-Con's report as the front ends give it (pad_jc1_mac.h, pad_switch2_apple.m): the pad's merged state and the Joy-Con's own
+static void joycon_report(int p, int side, uint64_t buttons, int32_t x, int32_t y) {
+    dm_pad_set_player(p, buttons, side ? 0 : x, side ? 0 : y, side ? x : 0, side ? y : 0);
+    dm_joy_set(p, side, buttons, x, y);
+}
+static uint64_t joycon_tap(int side, uint64_t button, uint32_t id, uint32_t style) {   // pressed, read, released, read: what the press's read saw
+    joycon_report(0, side, button, 0, 0); uint64_t b = buttons_of(id, style);
+    joycon_report(0, side, 0, 0, 0); return buttons_of(id, style) ? ~0ull : b;
+}
+// Every press reaches the game once: a Joy-Con's is stored in the pad's state and in its own, and the one that is not read must not come out when the pad is read the other way
+static void t_joycon_presses_once(void) {
+    const uint32_t no1 = NPAD_NO1, hh = NPAD_HANDHELD;
+    g_mode = 1; ids((uint32_t[]){0, 1, NPAD_HANDHELD}, 3); dm_pad_players(1); h_hid_SetStyles(0xffffffffu); dm_hid_opmode_changed(); dm_joy_attach(0, 3);
+    joycon_report(0, 0, 0, 0, 0); joycon_report(0, 1, 0, 0, 0); dm_input_hold(1); buttons_of(no1, STYLE_JOYDUAL); dm_input_hold(0); buttons_of(no1, STYLE_JOYDUAL);
+    CHECK(h_hid_GetStyle(&no1) == STYLE_JOYDUAL, "docked: the pair is JoyDual on No1");
+    CHECK(joycon_tap(1, DM_BTN_A, no1, STYLE_JOYDUAL) == DM_BTN_A && joycon_tap(1, DM_BTN_X, no1, STYLE_JOYDUAL) == DM_BTN_X && joycon_tap(0, DM_BTN_UP, no1, STYLE_JOYDUAL) == DM_BTN_UP,
+          "docked: three presses, each read once");
+    dm_input_set(DM_BTN_PLUS, 0, 0, 0, 0); dm_input_set(0, 0, 0, 0, 0); buttons_of(no1, STYLE_JOYDUAL);   // the keyboard is not a source of a pad shown as Joy-Cons
+    g_mode = 0; dm_hid_opmode_changed();
+    CHECK(h_hid_GetStyle(&hh) == STYLE_HANDHELD, "to handheld: the pair is on the console");
+    CHECK(buttons_of(hh, STYLE_HANDHELD) == 0, "to handheld: no old press comes again");
+    CHECK(joycon_tap(1, DM_BTN_B, hh, STYLE_HANDHELD) == DM_BTN_B && joycon_tap(0, DM_BTN_LEFT, hh, STYLE_HANDHELD) == DM_BTN_LEFT, "handheld: two presses, each read once");
+    g_mode = 1; dm_hid_opmode_changed();
+    CHECK(buttons_of(no1, STYLE_JOYDUAL) == 0, "docked again: no old press comes again");
+    CHECK(joycon_tap(1, DM_BTN_Y, no1, STYLE_JOYDUAL) == DM_BTN_Y, "docked again: a new press is read");
+    dm_joy_attach(0, 0);
+    CHECK(h_hid_GetStyle(&no1) == STYLE_FULLKEY && buttons_of(no1, STYLE_FULLKEY) == 0, "the Joy-Cons leave: the controller that follows reads no old press");
+    dm_joy_attach(0, 3);
+    joycon_report(0, 1, DM_BTN_A, 0, 0); joycon_report(0, 1, 0, 0, 0);
+    uint64_t first = buttons_of(no1, STYLE_JOYDUAL), second = buttons_of(no1, STYLE_JOYDUAL);
+    CHECK(first == DM_BTN_A && second == 0, "a press between two reads still reaches the game, once");
+    dm_joy_attach(0, 0); buttons_of(no1, STYLE_FULLKEY); dm_pad_players(1);
+}
+// An applet in front (dm_input_hold: an offline web page, hle_web.c): Joy-Cons shown as Joy-Cons are held as every other controller is
+static void t_joycon_hold(void) {
+    const uint32_t no1 = NPAD_NO1;
+    g_mode = 1; ids((uint32_t[]){0, 1, NPAD_HANDHELD}, 3); dm_pad_players(1); h_hid_SetStyles(0xffffffffu); dm_hid_opmode_changed(); dm_joy_attach(0, 3);
+    joycon_report(0, 0, 0, 0, 0); joycon_report(0, 1, 0, 0, 0); buttons_of(no1, STYLE_JOYDUAL);
+    dm_input_hold(1);
+    joycon_report(0, 1, DM_BTN_A, 0, 0); joycon_report(0, 0, DM_BTN_UP, 20000, 0);
+    NpadState st = npad_of(no1, STYLE_JOYDUAL);
+    CHECK(st.buttons == 0 && !st.lx && !st.ly && !st.rx && !st.ry, "an applet in front: the game reads no Joy-Con button or stick");
+    CHECK(st.attributes == (ATTR_CONNECTED | ATTR_LEFT_CONN | ATTR_RIGHT_CONN), "and the pair stays connected");
+    joycon_report(0, 1, 0, 0, 0); joycon_report(0, 0, 0, 0, 0); buttons_of(no1, STYLE_JOYDUAL);
+    joycon_report(0, 1, DM_BTN_B, 0, 0); joycon_report(0, 1, 0, 0, 0);   // tapped for the applet, and the game does not read meanwhile
+    dm_input_hold(0);
+    CHECK(buttons_of(no1, STYLE_JOYDUAL) == 0, "the applet closed: a press made for it is not the game's");
+    joycon_report(0, 1, DM_BTN_A, 0, 0); CHECK(buttons_of(no1, STYLE_JOYDUAL) == DM_BTN_A, "and the next press is");
+    joycon_report(0, 1, 0, 0, 0); buttons_of(no1, STYLE_JOYDUAL);
+    // The two halves of a split pair are held too
+    h_hid_JoySingle(&no1); dm_input_hold(1);
+    joycon_report(0, 1, DM_BTN_A, 0, 0); joycon_report(0, 0, DM_BTN_UP, 0, 0);
+    CHECK(npad_of(no1, STYLE_JOYLEFT).attributes && npad_of(1, STYLE_JOYRIGHT).attributes && !npad_of(no1, STYLE_JOYLEFT).buttons && !npad_of(1, STYLE_JOYRIGHT).buttons, "a split pair: both halves are held");
+    joycon_report(0, 1, 0, 0, 0); joycon_report(0, 0, 0, 0, 0); dm_input_hold(0);
+    h_hid_JoyDual(&no1); dm_joy_attach(0, 0); buttons_of(no1, STYLE_FULLKEY); dm_pad_players(1);
+}
+
 int main(void) {
     CHECK(setenv("DM_RUMBLE_LOG", "1", 1) == 0, "enable rumble diagnostics");
     setenv("DM_IMU_DELAY", "0", 1);   // the tests of the live history read it at the present; t_live_delay checks the playout delay
@@ -2403,7 +2767,10 @@ int main(void) {
     t_script();
     t_vibration();
     t_opmode();
+    t_off_rails();
     t_joycons();
+    t_joycon_presses_once();
+    t_joycon_hold();
     t_joycon_vibration_lifetime();
     t_unsupported_style();
     t_single_joy_fallback();
@@ -2431,6 +2798,7 @@ int main(void) {
     t_live_pinned();
     t_pair_half_pause();
     t_six_ic_info();
+    t_six_log();
     t_touch_sampling();
     t_rec();
     {
@@ -2484,6 +2852,7 @@ int main(void) {
     t_bind_gap();
     t_lone_joydual();
     t_resort_split();
+    t_split_half_npad();
     printf("hid players: %d checks, %d failed\n", checks, fails);
     return fails != 0;
 }
