@@ -112,7 +112,11 @@ jobs:
       - name: Install dependencies
         run: |
           set -euo pipefail
-          for f in python@3.12 xcodegen zstd glslang p7zip; do brew list --versions "$f" >/dev/null 2>&1 || brew install "$f"; done
+          for f in python@3.12 xcodegen zstd glslang; do brew list --versions "$f" >/dev/null 2>&1 || brew install "$f"; done
+          # p7zip conflicts with sevenzip on Groundbox; only install sevenzip if no 7z at all.
+          if ! command -v 7z >/dev/null 2>&1; then brew install sevenzip; fi
+          if ! command -v 7z >/dev/null 2>&1 && command -v 7zz >/dev/null 2>&1; then ln -sf "$(command -v 7zz)" "$(brew --prefix)/bin/7z" || true; fi
+          command -v 7z >/dev/null 2>&1 && 7z | head -2 || echo "WARNING: 7z not found; .7z/.zip extraction will fail"
           BASE_PY="$(brew --prefix python@3.12)/bin/python3.12"
           "$BASE_PY" -m venv "$RUNNER_TEMP/universal-venv"
           PY="$RUNNER_TEMP/universal-venv/bin/python"
