@@ -20,6 +20,23 @@ Supported links:
   The file must be shared "anyone with the link"; Drive's per-file
   download quota can still refuse very popular/large files.
 
+Parallel download: file hosts often throttle each connection, so a
+19 GiB archive can take most of a short runner session single-stream.
+For a non-Drive link this first probes with a 512-byte Range request
+(which also sniffs the archive kind and learns the total size). If
+the host answers 206 with a total, the archive is fetched over
+several ranged connections: aria2c when installed, otherwise
+parallel curl range segments written at their offsets in one file
+(no part files, no concat pass, no extra disk). A failed segment
+resumes from the bytes it already wrote. Any parallel failure falls
+back to the single-stream download below, so range support is an
+optimisation, never a requirement. The URL and cookies are handed
+to aria2c/curl on stdin (input file / config), never argv, and
+their output is redacted before it reaches the log.
+Env: PREPARED_PARALLEL_DOWNLOAD=0 disables it,
+PREPARED_DOWNLOAD_CONNECTIONS=<n> (default 8, max 16),
+PREPARED_DOWNLOAD_TOOL=auto|aria2|curl|single forces a tool.
+
 Writes PREPARED_ARCHIVE (path) and PREPARED_ARCHIVE_KIND
 (tar.zst|tar|tar.gz|zip|7z) to --github-env, or stdout as KEY=VALUE.
 Exit 0 on success, 1 on a download/validation error.
@@ -28,13 +45,20 @@ import argparse
 import http.cookiejar
 import os
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
+import threading
+import time
 import urllib.parse
 import urllib.request
 from html.parser import HTMLParser
 from pathlib import Path
 
 CHUNK = 8 << 20
+# Below this a single stream is fine and parallel setup is not worth it.
+PARALLEL_MIN_BYTES = 32 << 20
 # Some file hosts serve an HTML page (or 503) to non-browser clients
 # but the archive to a browser; present as one. The cookie jar below
 # is shared across attempts so a cookie set by a first HTML response
@@ -136,22 +160,386 @@ def sniff_kind(head):
     return None
 
 
-def _open(opener, url):
-    req = urllib.request.Request(url, headers=BROWSER_HEADERS)
+def _open(opener, url, headers=None):
+    merged = dict(BROWSER_HEADERS)
+    if headers:
+        merged.update(headers)
+    req = urllib.request.Request(url, headers=merged)
     return opener.open(req, timeout=120)
 
 
-def download(url, dest):
-    """Stream url to dest; return (bytes, kind). Follows one Drive
-    interstitial. Raises DownloadError with a token-free message."""
-    parsed = validate_url(url)
-    file_id = drive_file_id(parsed)
-    target = drive_download_url(file_id) if file_id else url
-    host = urllib.parse.urlsplit(target).hostname
-    jar = http.cookiejar.CookieJar()
-    opener = urllib.request.build_opener(
-        urllib.request.HTTPCookieProcessor(jar))
+def _connections():
+    try:
+        n = int(os.environ.get("PREPARED_DOWNLOAD_CONNECTIONS", "8"))
+    except ValueError:
+        n = 8
+    return max(1, min(16, n))
 
+
+def _redact(text, secrets):
+    for secret in secrets:
+        if secret:
+            text = text.replace(secret, "<redacted>")
+    return text
+
+
+def _secrets(url, cookie_header):
+    query = urllib.parse.urlsplit(url).query
+    return [url, query, cookie_header]
+
+
+def _cookie_header(jar, url):
+    """Cookie header for url's host from the probe's jar, else ''."""
+    host = urllib.parse.urlsplit(url).hostname or ""
+    pairs = []
+    for cookie in jar:
+        domain = (cookie.domain or "").lstrip(".")
+        if domain and (host == domain or host.endswith("." + domain)):
+            pairs.append(f"{cookie.name}={cookie.value}")
+    return "; ".join(pairs)
+
+
+def _headers(cookie_header):
+    headers = dict(BROWSER_HEADERS)
+    if cookie_header:
+        headers["Cookie"] = cookie_header
+    return headers
+
+
+def _verify_file(dest, total, kind):
+    """Size + magic check after a parallel download."""
+    try:
+        size = dest.stat().st_size
+    except OSError:
+        return False
+    if size != total:
+        print(f"[download] parallel result is {size} bytes, "
+              f"expected {total}")
+        return False
+    with open(dest, "rb") as fh:
+        if sniff_kind(fh.read(512)) != kind:
+            print("[download] parallel result has wrong magic bytes")
+            return False
+    return True
+
+
+def _download_aria2(url, dest, total, kind, cookie_header, connections):
+    aria2c = shutil.which("aria2c")
+    if not aria2c:
+        return False
+    # A stale partial without its .aria2 control file cannot be
+    # trusted to hold the ranges it claims; start clean.
+    for stale in (dest, Path(str(dest) + ".aria2")):
+        try:
+            stale.unlink()
+        except OSError:
+            pass
+    # URL, headers and output go in the stdin input file, never argv.
+    lines = [url]
+    for name, value in _headers(cookie_header).items():
+        lines.append(f" header={name}: {value}")
+    lines.append(f" dir={dest.parent}")
+    lines.append(f" out={dest.name}")
+    cmd = [aria2c, "--input-file=-",
+           f"--max-connection-per-server={connections}",
+           f"--split={connections}",
+           "--min-split-size=16M",
+           "--continue=true",
+           "--file-allocation=none",
+           "--max-tries=5", "--retry-wait=3",
+           "--timeout=60", "--connect-timeout=30",
+           "--summary-interval=30", "--show-console-readout=false",
+           "--download-result=hide",
+           "--auto-file-renaming=false", "--allow-overwrite=true"]
+    print(f"[download] aria2c: {connections} connections, "
+          f"{total / (1 << 30):.1f} GiB")
+    secrets = _secrets(url, cookie_header)
+    try:
+        proc = subprocess.Popen(
+            cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, text=True, errors="replace")
+    except OSError as exc:
+        print(f"[download] aria2c did not start ({type(exc).__name__})")
+        return False
+    try:
+        proc.stdin.write("\n".join(lines) + "\n")
+        proc.stdin.close()
+    except OSError:
+        pass
+    for line in proc.stdout:
+        line = _redact(line.rstrip(), secrets)
+        if line.strip():
+            print(f"[aria2] {line}")
+    proc.wait()
+    if proc.returncode != 0:
+        print(f"[download] aria2c exited {proc.returncode}")
+        return False
+    return _verify_file(dest, total, kind)
+
+
+def _curl_config(url, cookie_header, start, end, header_path):
+    def quoted(value):
+        return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    lines = [f"url = {quoted(url)}",
+             "location", "fail", "silent", "show-error",
+             "connect-timeout = 20",
+             # Abort a stalled connection so the segment can resume
+             # on a fresh one instead of hanging the runner session.
+             "speed-limit = 1024", "speed-time = 60",
+             f"range = {quoted(f'{start}-{end}')}",
+             f"dump-header = {quoted(str(header_path))}"]
+    for name, value in _headers(cookie_header).items():
+        lines.append(f"header = {quoted(name + ': ' + value)}")
+    return "\n".join(lines) + "\n"
+
+
+def _curl_segment(curl, url, dest, total, cookie_header,
+                  seg_start, seg_end, progress, lock, errors, index):
+    """Fetch one byte range with curl, resuming short reads.
+
+    Writes at the segment's offset in the shared file (own handle per
+    thread). Only a 206 whose Content-Range starts exactly where the
+    attempt asked counts; anything else restarts the segment, so a
+    host ignoring Range cannot silently corrupt the archive.
+    """
+    seg_len = seg_end - seg_start + 1
+    written = 0
+    secrets = _secrets(url, cookie_header)
+    for attempt in range(1, 6):
+        if written >= seg_len:
+            return
+        start = seg_start + written
+        with tempfile.TemporaryDirectory() as tmp:
+            header_path = Path(tmp) / "headers.txt"
+            config = _curl_config(url, cookie_header, start, seg_end,
+                                  header_path)
+            try:
+                proc = subprocess.Popen(
+                    [curl, "--config", "-"], stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            except OSError as exc:
+                errors.append(f"segment {index}: curl did not start "
+                              f"({type(exc).__name__})")
+                return
+            err_chunks = []
+
+            def drain_stderr():
+                err_chunks.append(proc.stderr.read())
+
+            drain = threading.Thread(target=drain_stderr, daemon=True)
+            drain.start()
+            try:
+                proc.stdin.write(config.encode())
+                proc.stdin.close()
+            except OSError:
+                pass
+            received = 0
+            with open(dest, "r+b") as out:
+                out.seek(start)
+                while True:
+                    chunk = proc.stdout.read(1 << 20)
+                    if not chunk:
+                        break
+                    # Cap at the segment end: a 200 full-file body
+                    # must not spill into the next segment.
+                    room = seg_len - written - received
+                    if room <= 0:
+                        proc.kill()
+                        break
+                    if len(chunk) > room:
+                        chunk = chunk[:room]
+                    out.write(chunk)
+                    received += len(chunk)
+                    with lock:
+                        progress[0] += len(chunk)
+            proc.wait()
+            drain.join(timeout=5)
+            status = None
+            range_start = None
+            range_total = None
+            try:
+                blocks = header_path.read_text(
+                    errors="replace").strip().split("\r\n\r\n")
+                last = blocks[-1] if blocks else ""
+                m = re.search(r"HTTP/[\d.]+ (\d+)", last)
+                status = int(m.group(1)) if m else None
+                m = re.search(r"(?im)^content-range:\s*bytes "
+                              r"(\d+)-(\d+)/(\d+)", last)
+                if m:
+                    range_start = int(m.group(1))
+                    range_total = int(m.group(3))
+            except OSError:
+                pass
+            if (status == 206 and range_start == start
+                    and range_total == total):
+                written += received
+                if written >= seg_len:
+                    return
+                # Short read: resume from where it stopped.
+            else:
+                # Wrong range/body: bytes just written are not the
+                # segment's; restart it and un-count progress.
+                with lock:
+                    progress[0] -= written + received
+                written = 0
+                err = _redact(
+                    b"".join(err_chunks).decode("utf-8", "replace"),
+                    secrets).strip()
+                print(f"[download] segment {index} attempt {attempt}: "
+                      f"HTTP {status}, curl exit {proc.returncode}"
+                      + (f", {err[:200]}" if err else ""))
+            if attempt < 5:
+                time.sleep(min(2 ** attempt, 10))
+    errors.append(f"segment {index}: incomplete after retries "
+                  f"({written}/{seg_len} bytes)")
+
+
+def _download_curl(url, dest, total, kind, cookie_header, connections):
+    curl = shutil.which("curl")
+    if not curl:
+        return False
+    # Pre-size (sparse where the filesystem allows) so segments can
+    # write at their offsets; no part files, no concat, no 2x disk.
+    with open(dest, "wb") as out:
+        out.truncate(total)
+    seg_len = -(-total // connections)
+    progress = [0]
+    lock = threading.Lock()
+    errors = []
+    threads = []
+    print(f"[download] curl: {connections} ranged segments, "
+          f"{total / (1 << 30):.1f} GiB")
+    started = time.monotonic()
+    for index in range(connections):
+        seg_start = index * seg_len
+        if seg_start >= total:
+            break
+        seg_end = min(total, seg_start + seg_len) - 1
+        thread = threading.Thread(
+            target=_curl_segment,
+            args=(curl, url, dest, total, cookie_header,
+                  seg_start, seg_end, progress, lock, errors, index))
+        thread.start()
+        threads.append(thread)
+    next_mark = 512 << 20
+    while any(t.is_alive() for t in threads):
+        for t in threads:
+            t.join(timeout=5)
+        with lock:
+            done = progress[0]
+        if done >= next_mark:
+            elapsed = max(time.monotonic() - started, 0.1)
+            print(f"[download] {done / (1 << 30):.1f} / "
+                  f"{total / (1 << 30):.1f} GiB "
+                  f"({done / elapsed / (1 << 20):.1f} MiB/s) ...")
+            next_mark += 512 << 20
+    if errors:
+        for error in errors:
+            print(f"[download] {error}")
+        return False
+    return _verify_file(dest, total, kind)
+
+
+def _probe_parallel(opener, target, jar):
+    """512-byte Range probe. Returns (final_url, total, kind,
+    cookie_header) when parallel ranged download looks usable,
+    else None (caller falls back to single-stream, which reports
+    any real error). Never raises for a host problem."""
+    if os.environ.get("PREPARED_PARALLEL_DOWNLOAD", "1") == "0":
+        return None
+    tool = os.environ.get("PREPARED_DOWNLOAD_TOOL", "auto").lower()
+    if tool == "single":
+        return None
+    if tool in ("auto", "aria2") and shutil.which("aria2c"):
+        pass
+    elif tool in ("auto", "curl") and shutil.which("curl"):
+        pass
+    else:
+        print("[download] no aria2c/curl for parallel download; "
+              "single-stream")
+        return None
+    url = target
+    for attempt in (1, 2, 3):
+        try:
+            resp = _open(opener, url, {"Range": "bytes=0-511"})
+        except Exception as exc:
+            code = getattr(exc, "code", None)
+            print("[download] range probe failed"
+                  + (f" (HTTP {code})" if code
+                     else f" ({type(exc).__name__})")
+                  + "; single-stream")
+            return None
+        with resp:
+            status = getattr(resp, "status", None) or resp.getcode()
+            ctype = (resp.headers.get("Content-Type") or "").lower()
+            head = resp.read(512)
+            kind = sniff_kind(head)
+            if kind is None and ("text/html" in ctype
+                                 or head.lstrip()[:1] == b"<"):
+                html = head.decode("utf-8", "replace") + resp.read(
+                    1 << 20).decode("utf-8", "replace")
+                follow = interstitial_url(html, resp.geturl())
+                if follow and attempt < 3:
+                    url = follow
+                    continue
+                if attempt < 3:
+                    # Cookie/browser-header check; retry the probe
+                    # with whatever the jar now holds.
+                    continue
+                return None
+            if kind is None:
+                return None
+            if status != 206:
+                print(f"[download] host ignored Range (HTTP {status}); "
+                      "single-stream")
+                return None
+            m = re.fullmatch(
+                r"bytes 0-(\d+)/(\d+)",
+                (resp.headers.get("Content-Range") or "").strip())
+            if not m:
+                print("[download] no usable Content-Range; "
+                      "single-stream")
+                return None
+            total = int(m.group(2))
+            if total < PARALLEL_MIN_BYTES:
+                return None
+            final_url = resp.geturl()
+            print(f"[download] range probe ok: {total} bytes, "
+                  f"kind={kind}, cookies={len(jar)}")
+            return final_url, total, kind, _cookie_header(jar, final_url)
+    return None
+
+
+def _download_parallel(opener, target, dest, jar):
+    """Parallel ranged download, or None to fall back single-stream."""
+    probe = _probe_parallel(opener, target, jar)
+    if probe is None:
+        return None
+    final_url, total, kind, cookie_header = probe
+    tool = os.environ.get("PREPARED_DOWNLOAD_TOOL", "auto").lower()
+    connections = _connections()
+    attempts = []
+    if tool in ("auto", "aria2"):
+        attempts.append(("aria2c", _download_aria2))
+    if tool in ("auto", "curl"):
+        attempts.append(("curl", _download_curl))
+    for name, fetch in attempts:
+        try:
+            if fetch(final_url, dest, total, kind,
+                     cookie_header, connections):
+                return total, kind
+        except Exception as exc:  # never let the optimisation kill it
+            print(f"[download] {name} parallel failed "
+                  f"({type(exc).__name__})")
+        print(f"[download] {name} parallel did not complete; "
+              "falling back")
+    return None
+
+
+def _download_single(opener, target, dest, jar):
+    """Stream target to dest; return (bytes, kind). Follows one Drive
+    interstitial. Raises DownloadError with a token-free message."""
+    host = urllib.parse.urlsplit(target).hostname
     for attempt in (1, 2, 3):
         try:
             resp = _open(opener, target)
@@ -215,6 +603,26 @@ def download(url, dest):
                         next_mark += 512 << 20
             return total, kind
     raise DownloadError(f"download from {host} did not produce an archive.")
+
+
+def download(url, dest):
+    """Download url to dest; return (bytes, kind).
+
+    Parallel ranged download first for direct links (see module
+    docstring); Drive links and any parallel failure use the
+    single-stream path, which raises DownloadError token-free.
+    """
+    parsed = validate_url(url)
+    file_id = drive_file_id(parsed)
+    target = drive_download_url(file_id) if file_id else url
+    jar = http.cookiejar.CookieJar()
+    opener = urllib.request.build_opener(
+        urllib.request.HTTPCookieProcessor(jar))
+    if not file_id:
+        result = _download_parallel(opener, target, dest, jar)
+        if result is not None:
+            return result
+    return _download_single(opener, target, dest, jar)
 
 
 def mask_url(url):
