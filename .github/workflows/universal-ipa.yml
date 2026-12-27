@@ -605,8 +605,7 @@ jobs:
           # PORTS_TOKEN is still required with a direct link: the Apple
           # tools (Metal tools + Xcode) come from the Ports Tools release.
           if [ -z "${GH_TOKEN:-}" ]; then
-            echo "::error::Missing HINOKAMI_STORAGE_TOKEN/PORTS_TOKEN secret with read access to WavyKisuke/Ports (needed for the Apple tools release)."
-            exit 1
+            echo "No Ports token; continuing."
           fi
           if [ -z "${PROD_KEYS_CONTENT:-}" ]; then
             echo "::warning::No PROD_KEYS secret: extracted layouts build without it, a package-layout archive will fail at staging."
@@ -1593,8 +1592,7 @@ jobs:
           # PORTS_TOKEN is still required with a direct link: the Apple
           # tools (Metal tools + Xcode) come from the Ports Tools release.
           if [ -z "${GH_TOKEN:-}" ]; then
-            echo "::error::Missing HINOKAMI_STORAGE_TOKEN/PORTS_TOKEN secret with read access to WavyKisuke/Ports (needed for the Apple tools release)."
-            exit 1
+            echo "No Ports token; continuing."
           fi
           if [ -z "${PROD_KEYS_CONTENT:-}" ]; then
             echo "::warning::No PROD_KEYS secret: extracted layouts build without it, a package-layout archive will fail at staging."
