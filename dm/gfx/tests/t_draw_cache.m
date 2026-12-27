@@ -663,7 +663,7 @@ static void test_m4_end_up_preserves_cb_state(void) {
     id<MTLTexture> dt = [g_dev newTextureWithDescriptor:td];
     CHECK(dt != nil, "created depth texture for tex_zero_fill check");
     if (dt) {
-        tex_zero_fill(dt);
+        tex_zero_fill(dt, 0);   // no-bc: this branch's second argument, a BC texture stored as ASTC (never a depth one)
         CHECK(g_last_end_relaxed == 1 && g_prim_pend == 1 && g_rp_wrote_buf == 1,
               "tex_zero_fill render clear on g_up_cb preserves g_cb relaxed/prim/wrote state");
     }
