@@ -15,6 +15,12 @@
 #import <Metal/Metal.h>
 #include "../nvn/nvn_owner.h"
 #include <stdio.h>
+// A shared object with a size: the pressure trim adds up what it retires
+@interface Sized : NSObject
+@property (nonatomic) NSUInteger allocatedSize;
+@end
+@implementation Sized
+@end
 
 static int checks, failed;
 #define CHECK(c, label) do { checks++; if (!(c)) { failed++; fprintf(stderr, "FAIL: %s (line %d)\n", label, __LINE__); } } while (0)
@@ -850,6 +856,23 @@ int main(void) { @autoreleasepool {
         CHECK(own_alias_take_over_range((const void *)(uintptr_t)(P + 0x100), 0, 16384) == 1 && !has(&big),
               "own_alias_take_over_range evicts idle unheld shared textures in the overwritten range");
         step("alias takeover > 16 and range takeover");
+    }
+
+    {   // no-BC fork, the pressure trim: idle_subs counts submissions since the last lookup, whatever the frame (g_alias_seen packs both); one looked up lately stays, an idle one goes
+        g_frame += 1000; g_sub += 100000;
+        alias_key kn = akey(0x7a0000, 0, NVN_FORMAT_RGBA8), ko = akey(0x7a0000, 4096, NVN_FORMAT_RGBA8); uint64_t bytes = 0; uint32_t n;
+        Sized *recent = [Sized new], *old = [Sized new]; recent.allocatedSize = 1000; old.allocatedSize = 70;
+        os_unfair_lock_lock(&g_smu);
+        own_alias_evict_idle_locked(0, &bytes);   // what the cases above left
+        own_alias_put_locked(&ko, old, g_sub - 64); own_alias_put_locked(&kn, recent, g_sub - 63);
+        n = own_alias_evict_idle_locked(64, &bytes);
+        os_unfair_lock_unlock(&g_smu);
+        CHECK(has(&kn), "the pressure trim keeps a shared texture looked up 63 submissions ago at a limit of 64");
+        CHECK(!has(&ko) && dropped(old, 0), "it retires one not looked up for 64");
+        CHECK(n == 1 && bytes == 70, "it counts what it retired, and its bytes");
+        os_unfair_lock_lock(&g_smu); n = own_alias_evict_idle_locked(16, &bytes); os_unfair_lock_unlock(&g_smu);
+        CHECK(n == 1 && !has(&kn) && bytes == 1000, "the critical limit of 16 retires the other");
+        step("pressure trim of idle shared textures");
     }
 
     printf("serial owner: %d checks, %d failed\n", checks, failed);
