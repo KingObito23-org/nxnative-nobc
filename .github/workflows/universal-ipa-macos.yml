@@ -28,6 +28,11 @@ on:
         required: false
         type: string
         default: ""
+      keep_prepared_archive:
+        description: "Keep/upload the prepared archive for reuse (default off: the ~19 GiB keeper upload can eat the 1-hour Groundbox limit before the IPA build starts)"
+        required: false
+        type: boolean
+        default: false
       reuse_prepared_run_id:
         description: "Reuse the kept prepared-archive artifact from this previous run ID instead of downloading the URL again (give the same prepared_build_url; artifact expires after 7 days)"
         required: false
@@ -186,7 +191,7 @@ jobs:
       - name: Download and stage prepared game build
         env:
           PREPARED_URL: ${{ inputs.prepared_build_url }}
-          PREPARED_KEEP: ${{ inputs.reuse_prepared_run_id == '' && '1' || '0' }}
+          PREPARED_KEEP: ${{ inputs.keep_prepared_archive && inputs.reuse_prepared_run_id == '' && '1' || '0' }}
           PREPARED_ARCHIVE_PASSWORD: ${{ inputs.prepared_archive_password || secrets.PREPARED_ARCHIVE_PASSWORD }}
         run: |
           set -euo pipefail
@@ -254,7 +259,7 @@ jobs:
       # by the Windows or Linux run restores here and vice versa.
 
       - name: Save prepared archive cache
-        if: (inputs.reuse_prepared_run_id == '') && steps.prepared-cache.outputs.cache-hit != 'true' && env.PREPARED_CACHEABLE == '1'
+        if: inputs.keep_prepared_archive && (inputs.reuse_prepared_run_id == '') && steps.prepared-cache.outputs.cache-hit != 'true' && env.PREPARED_CACHEABLE == '1'
         continue-on-error: true
         uses: actions/cache/save@v4
         with:
@@ -263,7 +268,7 @@ jobs:
           key: prepared-v1-${{ inputs.title_id }}-${{ steps.prepared-cache-key.outputs.hash }}
 
       - name: Upload kept prepared archive artifact
-        if: (inputs.reuse_prepared_run_id == '') && env.PREPARED_CACHEABLE == '0'
+        if: inputs.keep_prepared_archive && (inputs.reuse_prepared_run_id == '') && env.PREPARED_CACHEABLE == '0'
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
