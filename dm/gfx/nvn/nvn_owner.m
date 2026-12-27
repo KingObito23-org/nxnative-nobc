@@ -1265,7 +1265,7 @@ uint32_t own_alias_evict_idle_locked(uint64_t idle_subs, uint64_t *bytes) {
     own_each_locked(^(uint64_t serial, id o, int ghost) { (void)serial; (void)ghost; CFSetAddValue(held, (__bridge const void *)o); });
     for (uint32_t i = 0; i < g_alias.cap; i++) { if (!g_alias.vals[i] || CFSetContainsValue(held, g_alias.vals[i])) continue;
         alias_key k; memcpy(&k, g_alias.keys + (size_t)i * g_alias.klen, sizeof k);
-        uintptr_t seen = (uintptr_t)nvn_hm_get(&g_alias_seen, &k); if (seen && now - seen < idle_subs) continue;
+        uintptr_t seen = (uintptr_t)nvn_hm_get(&g_alias_seen, &k); if (seen && (uint32_t)now - alias_seen_sub(seen) < idle_subs) continue;   // packed with the frame (alias_seen_pack)
         id ot = (__bridge id)g_alias.vals[i]; if ([ot conformsToProtocol:@protocol(MTLTexture)] && ((id<MTLTexture>)ot).buffer) continue;   // over a pool buffer: no memory to give back
         alias_key *nk = realloc(ks, (n + 1) * sizeof *ks); if (!nk) break; ks = nk; ks[n++] = k; }
     for (uint32_t j = 0; j < n; j++) { id ob = hm_get_id(&g_alias, &ks[j]); if (ob) b += ((id<MTLResource>)ob).allocatedSize; alias_del(&ks[j]); }

@@ -13,4 +13,5 @@ probe_sparse_tiles
 cap_sparse_whole
 sparse_bc_astc
 nobc_layers_up
+nobc_cpu_reads
 sparse_heap_cap
