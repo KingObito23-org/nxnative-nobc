@@ -71,7 +71,7 @@ on:
         required: true
         type: choice
         default: "4"
-        options: ["4", "8"]
+        options: ["1", "4", "8"]
       bc_mode:
         description: "A14-A16 BC: exact RGBA8 (pixel-exact) or ASTC 4x4 (same size/mips)"
         required: true
@@ -94,7 +94,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(inputs.shards == '8' && '[0,1,2,3,4,5,6,7]' || '[0,1,2,3]') }}
+        shard: ${{ fromJSON(inputs.shards == '1' && '[0]' || inputs.shards == '8' && '[0,1,2,3,4,5,6,7]' || '[0,1,2,3]') }}
     runs-on: groundbox-macos
     timeout-minutes: 25
     env:
