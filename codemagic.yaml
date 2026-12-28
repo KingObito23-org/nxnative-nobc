@@ -22,7 +22,6 @@ workflows:
         DM_PRESENT_DRAIN: "1"
         DM_PRESENT_LATCH: "1"
         DM_UPSCALER: "metalfx"
-        DM_FPS: "30"
         CM_CLONE_DEPTH: "1"
         DM_DELETE_PACKAGES_BEFORE_IPA: "1"
         REUSE_PREPARED_RUN_ID: "52183868359"
@@ -96,7 +95,7 @@ workflows:
           set -euo pipefail
           "$PYTHON_BIN" win/merge_shader_shards.py "$GAME_BUILD/shader" "$CM_TMP"/shard-artifacts/*/
           rm -rf "$CM_TMP/shard-artifacts"
-          printf '%s\n' 'DM_NO_BC_ASTC=0' 'DM_PRESENT_DRAIN=1' 'DM_PRESENT_LATCH=1' 'DM_NVN_BC_ALIAS=1' 'DM_NVN_SB_FITS=0' 'DM_GL_BC_FALLBACK=auto' 'DM_UPSCALER=metalfx' 'DM_FPS=30' > "$CM_TMP/universal-env.txt"
+          printf '%s\n' 'DM_NO_BC_ASTC=0' 'DM_PRESENT_DRAIN=1' 'DM_PRESENT_LATCH=1' 'DM_NVN_BC_ALIAS=1' 'DM_NVN_SB_FITS=0' 'DM_GL_BC_FALLBACK=auto' 'DM_UPSCALER=metalfx' > "$CM_TMP/universal-env.txt"
       - name: Build iPhone IPA (RomFS separate)
         script: |
           set -euo pipefail
