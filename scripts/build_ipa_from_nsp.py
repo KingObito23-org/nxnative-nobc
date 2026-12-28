@@ -3638,6 +3638,62 @@ def shader_keys(g, source_prefix=''):   # the shaders dmsh_build.py builds, shar
     return keys
 
 
+def shader_map_keys(g):   # the keys dmsh_build.py builds (shader_keys without a source filter)
+    return shader_keys(g)
+
+
+def parse_shader_shard(spec):
+    """--shader-shard i/n → (i, n), 0-based: this build compiles only shard i of n (matrix CI: n runners compile
+    balanced subsets in parallel, a final build merges their shader/cache + shader/ios and packs). None for no spec"""
+    if not spec: return None
+    m = re.fullmatch(r'(\d+)/(\d+)', spec)
+    if not m or not 0 <= int(m.group(1)) < int(m.group(2)) <= 16:
+        raise BuildError(f'--shader-shard takes i/n with 0 <= i < n <= 16: {spec}')
+    return int(m.group(1)), int(m.group(2))
+
+
+def shard_subset(keys, pairs, shard):
+    """Shard i of n of keys, balanced by count. Every key has one primary shard; a shard's want list is its
+    primary keys plus the pixel shaders paired with its vertex shaders (shader_pairs.tsv / pso_pairs.tsv),
+    duplicated from their primary shard when needed: dmsh_build.py's vs_pad reads the paired pixel shaders'
+    MSL (<pixel>_b.metal, written or cache-restored in the non-paired phase before paired vertex shaders
+    finish) when it finishes a vertex shader, so a vertex shader without its pairs in the want list would
+    silently lose the padding. Duplicates compile byte-identically (the Metal compiler is deterministic,
+    dmsh_mtlcache.py), so the final merge folds them. Small pair components stay whole in one shard (no
+    duplication); a component over half a shard's share is split key by key instead of landing whole in one
+    shard — single-stage games pair every vertex shader with a few cover pixel shaders (shader_split.py
+    separable_pairs), chaining tens of thousands of shaders into one component (Guilty Gear run #14:
+    9,462/9,461/31,982/9,473), while splitting it duplicates only the few cover pixels. Deterministic:
+    every shard computes the same partition from the same tables"""
+    i, n = shard
+    keys = set(keys)
+    if n == 1: return sorted(keys)
+    parent = {k: k for k in keys}
+    def find(k):
+        while parent[k] != k: parent[k] = parent[parent[k]]; k = parent[k]
+        return k
+    for v, ps in pairs.items():
+        for p in ps:
+            if v in parent and p in parent: parent[find(v)] = find(p)
+    comps = {}
+    for k in keys: comps.setdefault(find(k), []).append(k)
+    target = -(-len(keys) // n)   # one shard's share of the primary keys
+    loads, primary = [0] * n, [set() for _ in range(n)]
+    def least(): return min(range(n), key=lambda s: (loads[s], s))
+    # large components first, split by key hash over the least-loaded shards (mixing their stages evenly);
+    # then whole components largest-first onto the least-loaded shard (LPT), which keeps pair components
+    # intact and fills the gaps the split components left
+    for comp in sorted(comps.values(), key=lambda c: (-len(c), min(c))):
+        if len(comp) > max(1, target // 2):
+            for k in sorted(comp, key=lambda k: (hashlib.sha256(k.encode()).hexdigest(), k)):
+                s = least(); primary[s].add(k); loads[s] += 1
+        else:
+            s = least(); primary[s].update(comp); loads[s] += len(comp)
+    want = set(primary[i])
+    for v in primary[i]: want |= {p for p in pairs.get(v, ()) if p in keys}
+    return sorted(want)
+
+
 SHADER_MISSING = re.compile(r'\[RED\] (?:shader ([0-9a-f]{16}) \([^)]*\) failed to load:|failed to load shader ([0-9a-f]{16})_b:)')   # what the host logs for a shader its library lacks (nvn_mtl.m)
 
 
@@ -3821,7 +3877,7 @@ def ios_wants_pulling(g, gpus, prepare_xcode, env):
     return (env.get('IOS_PULL') or '1') == '1'
 
 
-def build_shaders(py, repo, sh, xlate, env, logs, g, pkg_key=None, mac=False, seen=None, pull=None):
+def build_shaders(py, repo, sh, xlate, env, logs, g, pkg_key=None, mac=False, seen=None, pull=None, shard=None):
     """The iOS shader libraries (dmsh_build.py, which also builds the Mac's into sh/cache when the build wants them), or with mac only the Mac's (a Mac-only build: no IOSOUT). Returns the folder the host takes
     them from. Reused when the shader package (pkg_key, its content; None never reuses) and the chain's tools, the translator's bytes, profile and compilers are as at the last successful build:
     dmsh_build.py would only restore every shader from its cache (63,000 for Breath of the Wild: about 100 s). The key of the iOS libraries is sh/ios/b-<chain>.key, that of the Mac's
@@ -3833,7 +3889,11 @@ def build_shaders(py, repo, sh, xlate, env, logs, g, pkg_key=None, mac=False, se
     seen (--seen-shaders, a Mac-only build): only those keys, into sh/partial/b-<chain>, emptied first, with its key inside; the full build's libraries, its key and the cache are left as they are, and the
     per-shader cache (DMSH_CAS) is the full build's, so a later full build reuses this work. It gets no stamp and no c1_full.tsv or cb_extent.tsv, on purpose: beside a stamp the host would take the tables'
     silence on a shader the partial build never saw as proof it is safe (no chain_tables, no shader_regressions, no pruning; the host logs the missing stamp in red at each start)
-    pull: an iPhone build's ios_wants_pulling. False neither compiles the pulling libraries nor keeps them in its image; True does not reuse an image without them"""
+    pull: an iPhone build's ios_wants_pulling. False neither compiles the pulling libraries nor keeps them in its image; True does not reuse an image without them.
+    shard=(i, n) compiles only shard i of n (shard_subset) and writes no reuse key, stamp or chain tables: a final
+    full build over the merged shader/cache + shader/ios restores every shader from the CAS and does those"""
+    if shard and mac: raise BuildError('--shader-shard is for the iOS shader build, not a Mac-only build')
+    if shard and seen: raise BuildError('--shader-shard cannot be combined with --seen-shaders')
     ios, log = sh / 'ios', logs / 'dmsh_build.log'
     PROG.stage('Mac shaders' if mac else 'iOS shaders')
     chain = chain_of(repo)
@@ -3851,7 +3911,19 @@ def build_shaders(py, repo, sh, xlate, env, logs, g, pkg_key=None, mac=False, se
     mac_lib, ios_lib = sh / 'cache' / f'b-{chain}', ios / f'b-{chain}'
     libs, kf, kmac = out / f'b-{chain}', ios / f'b-{chain}.key', out / 'key' if seen else sh / f'mac-b-{chain}.key'
     pso_pairs, geo_pairs = (side_table(g, sh / 'pkg', n) for n in SPLIT_SIDE_TABLES)   # the split's copies are shader inputs too (vs_pad, dmsh_chain.mesh_pairs)
-    if pkg_key:
+    subset = None
+    if shard:
+        pairs = {}
+        for path in (g.table('shader_pairs.tsv'), pso_pairs):
+            if path.is_file():
+                for ln in path.read_text(errors='replace').splitlines():
+                    if ln.strip() and not ln.startswith('#'):
+                        v, ps = ln.split()[:2]; pairs.setdefault(v, set()).add(ps)
+        subset = shard_subset(shader_map_keys(g), pairs, shard)
+        if not subset:   # an empty want list means a full build to dmsh_build.py, the opposite of a shard
+            raise BuildError(f'shader shard {shard[0]}/{shard[1]} is empty: fewer shaders than shards, use fewer shards')
+        say(f'shader shard {shard[0]}/{shard[1]}: {len(subset):,} shaders')
+    if pkg_key and not shard:
         PROG.set(step='checking the inputs')
         key = fingerprint(pkg_key, ('files', chain_files(repo)), translator_key(xlate), shader_profile_key(py, repo, env, g), ('files', [pso_pairs, geo_pairs]), *toolchain(repo, env),
                           {k: env.get(k) for k in ('XLATE_DEBUG', 'XLATE_REDUCED')}, *((seen,) if seen else ()), env=env)
@@ -3868,8 +3940,9 @@ def build_shaders(py, repo, sh, xlate, env, logs, g, pkg_key=None, mac=False, se
             if not seen: prune_stale_chains(sh, chain); prune_shader_cache(sh, chain); pack_libraries(sh, chain, None if mac else pull)   # folders from before this become the one file here
             PROG.end(f'{note}, reused (inputs unchanged)'); return out
     else: key = None
-    rmtree(kmac)
-    if not seen and (not mac or key is None or reused(kf, key) is None): rmtree(kf)
+    if not shard:   # a shard must not delete the merged build's reuse key: it is not a full build
+        rmtree(kmac)
+        if not seen and (not mac or key is None or reused(kf, key) is None): rmtree(kf)
     if seen: rmtree(out)   # what a run leaves is what it built; its keys are in partial-keys.txt
     # The Metal work follows from what the build produces: an iPhone build needs only the iOS libraries (the macOS
     # metallibs are about half of the compile and never enter the IPA), a Mac build only the Mac's, and a build that
@@ -3878,7 +3951,7 @@ def build_shaders(py, repo, sh, xlate, env, logs, g, pkg_key=None, mac=False, se
     # them from there) builds them again too: a full dmsh_build.py run removes every output of the folder first, so that
     # a stale key keeps no old library, and restores only the targets it builds. The Metal compile cache gives back every
     # library whose MSL was compiled before.
-    keep_mac = not mac and shader_lib.has_library(sh / 'cache' / f'b-{chain}')
+    keep_mac = not mac and not shard and shader_lib.has_library(sh / 'cache' / f'b-{chain}')
     benv = dict(env, XLATE=str(xlate), IOSOUT=str(ios), DMSH_TARGETS='mac' if mac else 'mac,ios' if keep_mac else 'ios')
     if ALLOW_OTHER_METAL: benv['DM_ALLOW_OTHER_METAL'] = '1'
     if mac: del benv['IOSOUT']   # dmsh_build.py builds the iOS libraries only with IOSOUT
@@ -3888,7 +3961,7 @@ def build_shaders(py, repo, sh, xlate, env, logs, g, pkg_key=None, mac=False, se
     prog = sh / 'progress.json'; rmtree(prog); benv['DMSH_PROGRESS'] = str(prog)   # dmsh_build.py's progress (ShaderWatch)
     try: PROG.watch(ShaderWatch(prog))
     except Exception: pass   # progress never stops the build
-    try: stale = None if seen else stale_shaders(py, repo, env, [sh / 'cache'] if mac else [sh / 'cache', ios] if keep_mac else [ios], chain, g)
+    try: stale = None if seen or shard else stale_shaders(py, repo, env, [sh / 'cache'] if mac else [sh / 'cache', ios] if keep_mac else [ios], chain, g)
     except Exception: stale = None   # a note never stops the build
     if stale:
         reason, old, new, n = stale
@@ -3897,12 +3970,18 @@ def build_shaders(py, repo, sh, xlate, env, logs, g, pkg_key=None, mac=False, se
             + f'; {n:,} base libraries scheduled (including cache restores; later builds reuse as before)')
     if mac and not seen and g.table('shader_seen.tsv').is_file():
         say(f'building the whole shader map, {len(shader_keys(g)):,} shaders: hours for a large one the first time. --seen-shaders builds only the {len(seen_listed(g)):,} the profile\'s playtests used, in minutes; areas they do not cover then draw incomplete')
-    if not seen:   # the run's folder replaces the library: a stopped build keeps no old shaders under the same chain, as dmsh_build.py removes a folder's
+    if not seen and not shard:   # the run's folder replaces the library: a stopped build keeps no old shaders under the same chain, as dmsh_build.py removes a folder's
         shader_lib.remove_image(sh / 'cache' / f'b-{chain}')
         if not mac: shader_lib.remove_image(ios / f'b-{chain}')
-    run([py, repo / 'dm/gfx/tools/own_compilers.py', sh / 'pkg', out if seen else sh / 'cache', *(seen or ())], log, env=benv)
+    cmd = [py, repo / 'dm/gfx/tools/own_compilers.py', sh / 'pkg', out if seen else sh / 'cache', *(seen or ())]
+    if shard:   # the want list goes in a file: 15k keys on argv exceed Windows' command-line limit (own_compilers.py expands it in-process)
+        want_file = sh / f'shard-{shard[0]}-of-{shard[1]}.txt'
+        want_file.parent.mkdir(parents=True, exist_ok=True)
+        want_file.write_text('\n'.join(subset) + '\n', encoding='utf-8')
+        cmd += ['--want-file', want_file]
+    run(cmd, log, env=benv)
     PROG.watch(None)
-    if not seen and not chain_tables(py, repo, sh, env, logs, g, chain): raise BuildError(f'no stamped Mac shader outputs in {sh / "cache" / f"b-{chain}"} (inputs.tsv): dmsh_build.py did not finish a full build')
+    if not seen and not shard and not chain_tables(py, repo, sh, env, logs, g, chain): raise BuildError(f'no stamped Mac shader outputs in {sh / "cache" / f"b-{chain}"} (inputs.tsv): dmsh_build.py did not finish a full build')
     what = 'Mac' if mac else 'iOS'
     n = sum(1 for _ in shader_lib.view(libs).glob('*_b.metallib')) if shader_lib.exists(libs) else 0   # the image dmsh_build.py writes (a folder from an older chain)
     if n == 0: raise BuildError(f'no {what} shader libraries in {libs}')
@@ -3918,12 +3997,12 @@ def build_shaders(py, repo, sh, xlate, env, logs, g, pkg_key=None, mac=False, se
         failed = f'; {total - ok:,} failed, reasons at the end of {log}' if ok < total else ''
         note = f'{ok:,} of {total:,} shaders ready{failed}'
         summary = f'{ok:,} of {total:,} shaders ready' + shader_cache_note(t) + failed
-    if not seen:
+    if not seen and not shard:
         PROG.set(step='checking for regressions')
         shader_regressions(py, repo, sh / 'cache', chain, logs)   # before the key: a stopped build is checked again on the next run
-    if key:
+    if key and not shard:
         for k in (kmac,) if mac else (kf, kmac) if keep_mac else (kf,): k.write_text(f'{key}\n{note}\n')
-    if not seen:   # last: a build that stopped before here keeps the old libraries and cache entries
+    if not seen and not shard:   # last: a build that stopped before here keeps the old libraries and cache entries
         PROG.set(step='pruning old libraries and cache entries')
         prune_stale_chains(sh, chain); prune_shader_cache(sh, chain); pack_libraries(sh, chain, None if mac else pull)
         if mac: rmtree(sh / 'partial')   # the whole library replaces a partial one; partial-keys.txt stays
@@ -4604,7 +4683,10 @@ def parse_args(argv):
     ap.add_argument('nsp_dir', nargs='?', help='folder holding one game\'s NSPs, its files as a dump (scripts/pack_dump.py lists the layout), an existing build folder with extract/v*/, or one NUP container (a .nup file; the file itself may be given) (default: the NSP_DIR setting, else asked)')
     ap.add_argument('-k', '--keys', help='path of prod.keys, not needed for a dump folder, NUP or existing build folder (default: the PROD_KEYS setting, else asked)')
     ap.add_argument('--aoc-dir', metavar='DIR', help='directory of DLC RomFS images named <index>.img (1 to 2000), for a NUP or dump folder without embedded DLC')
-    ap.add_argument('--title-id', help='the game to pack when the folder holds several (a cartridge dump with two games): its title ID, 16 hex digits (default: the TITLE_ID setting)')
+    ap.add_argument('--title-id', help='the game to pack when the folder holds several (a cartridge dump with two games), or with --existing-build the extracted game\'s title ID, cross-checked against main.npdm\'s program ID: 16 hex digits (default: the TITLE_ID setting)')
+    ap.add_argument('--existing-build', action='store_true', help='the folder is an already-extracted build (the stage folder holding <title ID>_build, or that folder itself, with extract/v*/{ExeFS/, RomFS.img}): no NSPs, no prod.keys, no survey; --title-id names the game, whose registered profile is used (a shader-only working profile when it has no committed shader tables)')
+    ap.add_argument('--shader-shard', help='compile only shard i/n of the NVN shaders (0-based, e.g. 2/4: matrix CI runners each take one shard, then a final build merges their shader/cache + shader/ios and packs); needs --shaders-only')
+    ap.add_argument('--shaders-only', action='store_true', help='stop after the shader build: no app build, no IPA (a shader shard runner, or warming the shader cache)')
     ap.add_argument('--expect-title-id', help='require the resolved program title ID to equal this 16-hex-digit ID before building (used by in-place app rebuilds)')
     ap.add_argument('-p', '--package', help='version packed into the IPA, e.g. v327680 / v0 (default: the newest in the folder)')
     ap.add_argument('-o', '--out', help='output IPA, or app with --platform mac-app (default: <the profile\'s ipa>, or <game name>.app, in the NSP folder); an existing folder that is not an .app, or a path ending in /, puts that default name in that folder')
@@ -4874,6 +4956,16 @@ def _main(args, cleanup):
     romfs_overlay = getattr(args, 'romfs_overlay', None)
     seen_shaders = SEEN_SHADERS if args.seen_shaders is None else args.seen_shaders
     if seen_shaders and not mac: raise BuildError('--seen-shaders / SEEN_SHADERS builds a partial library of Mac shaders: it needs --platform mac or mac-app')
+    shard = parse_shader_shard(getattr(args, 'shader_shard', None))
+    shaders_only = getattr(args, 'shaders_only', False)
+    if shard and not shaders_only: raise BuildError('--shader-shard needs --shaders-only: a shard compiles a subset, packing it would make an IPA with missing shaders')
+    if shard and mac: raise BuildError('--shader-shard is for the iOS shader build, not a Mac-only build')
+    if shaders_only and mac: raise BuildError('--shaders-only stops after the iOS shader build: it cannot be combined with a Mac platform')
+    if shaders_only and prepare_xcode: raise BuildError('--shaders-only cannot be combined with --prepare-xcode')
+    existing_flag = getattr(args, 'existing_build', False)
+    if existing_flag and not (args.title_id or TITLE_ID): raise BuildError('--existing-build needs --title-id <base game title ID, 16 hex digits>')
+    if existing_flag and (args.survey_only or SURVEY_ONLY): raise BuildError('--existing-build cannot be combined with --survey-only: the survey reads the NSPs')
+    if existing_flag and (args.provisional or PROVISIONAL): raise BuildError('--existing-build cannot be combined with --provisional: it builds from the game\'s registered profile')
     if args.mac_sign and not mac_pack: raise BuildError('--mac-sign signs the Mac app: it needs --platform mac-app')
     if args.prebake and not mac_pack: raise BuildError('--prebake makes the Mac app\'s prewarm pipelines: it needs --platform mac-app')
     if mac and prepare_xcode: raise BuildError(f'--prepare-xcode makes an iPhone project: it cannot be combined with --platform {platform}')
@@ -4895,7 +4987,12 @@ def _main(args, cleanup):
     raw_input = Path(os.path.expanduser(args.nsp_dir or NSP_DIR or ask('NSP folder: ', 'the NSP folder'))).resolve()
     nsp_dir = raw_input
     if not nsp_dir.exists(): raise BuildError(f'not a folder: {nsp_dir}')
-    nup = nup_file(nsp_dir)   # a NUP file given in place of the folder: its folder is the NSP folder (the build folder and the IPA go there)
+    if existing_flag and not existing_build_folder(nsp_dir):
+        want_id = (args.title_id or TITLE_ID).upper()
+        staged = nsp_dir / f'{want_id}_build'
+        if existing_build_folder(staged): nsp_dir = staged
+        else: raise BuildError(f'--existing-build: no {want_id}_build folder with extract/v*/{{ExeFS/, RomFS.img}} in {nsp_dir} (give the stage folder holding it, or the folder itself; stage the prepared archive first, e.g. win/stage_extracted.py)')
+    nup = None if existing_flag else nup_file(nsp_dir)   # a NUP file given in place of the folder: its folder is the NSP folder (the build folder and the IPA go there)
     aoc_dir = None
     if args.aoc_dir is not None:
         aoc_dir = Path(args.aoc_dir).expanduser().resolve()
@@ -4903,7 +5000,7 @@ def _main(args, cleanup):
     if nsp_dir.is_file(): nsp_dir = nsp_dir.parent
     dump = 'nup' if nup else 'folder' if dump_folder(nsp_dir) else None   # their files are not encrypted, so they need no keys
     if aoc_dir is not None and not dump: raise BuildError('--aoc-dir requires a NUP without embedded DLC, or a dump folder without DLC of its own')
-    existing = False if dump else existing_build_folder(nsp_dir)
+    existing = existing_flag or (False if dump else existing_build_folder(nsp_dir))
     explicit_work = work_dir(args)
     if existing:
         requested_work = explicit_work
@@ -5005,6 +5102,7 @@ def _main(args, cleanup):
     alias = None if force or g else same_build(nsp_dir, app, fam, keys, repo, env, own, **({'home': root} if root else {}), **({'nsz': nsz} if nsz is not None else {}))   # a known build under another title ID: packed from a profile derived from that build's
     if alias:
         g = alias[0]; say(f'no game profile for {app:016X}, but its main build {alias[2]} is game profile {g.id}\'s {alias[1]} ({g.get("name", "")}) under another title ID')
+    if g is None and existing_flag: raise BuildError(f'--existing-build: no game profile for {app:016X} in dm/games (this mode does not survey: add the profile first)')
     if g is None:   # no game profile: survey, then (unless --survey-only) a provisional profile outside the repository and a best-effort IPA
         missing = [m for m in ('lz4.block', 'capstone') if not _importable(m)]
         if missing: raise BuildError(f'the current Python ({sys.executable}) is missing modules: {", ".join(missing)}')
@@ -5284,11 +5382,15 @@ def _main(args, cleanup):
         pkey = split_shaders(py, repo, [split_romfs if v == pkg_ver else rfs.source(dirs[v]) for v in sv], [dirs[v] / 'ExeFS/main' for v in sv], sh / 'pkg', env, logs, g, own, oodle, dlc_roms, derive_dlc, derive_compute, glslc_play=play, write_tables=write_tables)
         if observed_glslc is not None: check_glslc_coverage(observed_glslc, g)
         seen = seen_keys(g, sh, seen_logs(work, app), seen_lists(work, app)) if seen_shaders else None
-        ios = build_shaders(py, repo, sh, xlate, env, logs, g, pkey, mac, seen, None if mac else ios_wants_pulling(g, ios_gpus(gpu_opt), prepare_xcode, env))
-        if nvn_gl:
+        ios = build_shaders(py, repo, sh, xlate, env, logs, g, pkey, mac, seen, None if mac else ios_wants_pulling(g, ios_gpus(gpu_opt), prepare_xcode, env), shard=shard)
+        if nvn_gl and not shard:   # a shard compiles NVN shaders only; the final full build captures the GL ones
             mac_out = ios if mac else sh / 'cache'
             cap = capture_shaders(repo, game, patched, work, env, logs, g, 'gl', msl=mac_out, aoc=aoc)
             build_gl_shaders(py, repo, [cap], sh, env, logs, g, mac=mac, mac_out=mac_out)
+    if shaders_only:
+        if gfx != 'nvn': raise BuildError(f'--shaders-only/--shader-shard cover the NVN shader chain, not a {gfx} game')
+        say(f'done: shaders only{f" (shard {shard[0]}/{shard[1]})" if shard else ""}; merge shader/cache and shader/ios into a full build to pack')
+        rmtree(work / 'tmp'); return
     motion = MOTION if args.motion is None else args.motion
     jit = uses_jit(game / 'ExeFS')
     if jit and not mac and not mac_pack: capture_jit(py, repo, game, patched, work, env, logs, g)   # the iPhone runs no code made at run time: it serves the plugin's output from an image
