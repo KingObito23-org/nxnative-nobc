@@ -87,7 +87,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: universal-ipa-macos-sequential-split-${{ inputs.title_id }}-normal-mac
+  group: universal-ipa-macos-sequential-split-${{ inputs.title_id }}-groundbox-final-29m
   cancel-in-progress: false
 
 jobs:
@@ -290,8 +290,8 @@ jobs:
     name: macOS final IPA (RomFS.img comes from the Linux run)
     needs: shard-macos
     if: always() && (needs.shard-macos.result == 'success' || needs.shard-macos.result == 'skipped')
-    runs-on: xcode-27
-    timeout-minutes: 180
+    runs-on: groundbox-macos
+    timeout-minutes: 29
     env:
       TITLE_ID: ${{ inputs.title_id }}
       PACKAGE_VERSION: ${{ inputs.package_version }}
