@@ -145,6 +145,7 @@ static __attribute__((noinline, cold)) void vertex_dump(__unsafe_unretained NvSh
     { int bad = bind_vbufs(en, &vs->rf, &range, NULL); if (bad >= 0) { RED_ONCE(158, "vertex stream %d's buffer %#llx is in no memory pool; draw skipped", bad, (unsigned long long)S.vbuf[bad].address); enc_r_end(en); return; } }
     vconv_bind(en, vs, 1, &range, NULL); args_dirty_all(); encode_args(en, vs, 0, 1); enc_r_vbuf(en, 13, gpu);
     enc_r_draw_instanced(en, MTLPrimitiveTypePoint, lo, span, 1, (uint32_t)info[3]); enc_r_end(en);
+    ub_padded_prepare_sh(vs, 0, 1);
     mdi_wait();
     char filename[1200]; if (all) snprintf(filename,sizeof filename,"%s_%04u_%s.bin",path,number,vs->key); else strlcpy(filename,path,sizeof filename);
     FILE *f = fopen(filename, "wb"); if (f) { uint32_t header[4] = {lo, (uint32_t)span, all ? 4u : 144u, (uint32_t)info[3]}; fwrite(header, sizeof header, 1, f);
@@ -1343,6 +1344,7 @@ static void geo_gs_gpu(id<MTL4ComputeCommandEncoder> ce, const geo_job *j, id<MT
     g_draw_binst = j->first_instance;
     g_geo_bind[0] = j->input; g_geo_bind[1] = j->output; g_geo_bind[2] = j->raw; g_geo_bind[3] = j->info; g_geo_bind[4] = j->map;
     args_dirty_all(); encode_args(ce, j->gs, 2, 0);
+    ub_padded_prepare_sh(j->gs, 2, 1);
     id<MTLComputePipelineState> gps = geo_pso_for(j->gs, "geometry compute", 32, 0); if (!gps) return;
     enc_c_pso(ce, gps);
     enc_c_dispatch_indirect(ce, j->gs_dispatch, MTLSizeMake(32, 1, 1));
@@ -1360,6 +1362,7 @@ static void geo_capture_one(id<MTL4RenderCommandEncoder> re, const geo_job *j) {
     g_draw_binst = j->first_instance;
     memset(g_vbuf_need, 0, sizeof g_vbuf_need);   // a later draw's bounds do not apply here (geo_prepare)
     enc_r_pso(re, j->capture);
+    ub_padded_prepare_sh(j->vs, 0, 1);
     {   // the capture shares its encoder with the job's other stages, which read what it writes: it is not skipped alone, and the stream's slot keeps an earlier buffer
         int bad = bind_vbufs(re, &j->vs->rf, NULL, NULL);
         if (bad >= 0) RED_ONCE(160, "vertex stream %d's buffer %#llx is in no memory pool; a geometry capture reads the buffer bound before", bad, (unsigned long long)S.vbuf[bad].address);
@@ -1379,6 +1382,7 @@ static void geo_gs_one(id<MTL4ComputeCommandEncoder> ce, const geo_job *j) {
     g_draw_binst = j->first_instance;
     g_geo_bind[0] = j->input; g_geo_bind[1] = j->output; g_geo_bind[2] = j->raw; g_geo_bind[3] = j->info; g_geo_bind[4] = j->compact_map ? j->compact_map : j->map;
     args_dirty_all(); encode_args(ce, j->gs, 2, 0);
+    ub_padded_prepare_sh(j->gs, 2, 1);
     id<MTLComputePipelineState> gps = geo_pso_for(j->gs, "geometry compute", 32, 0); if (!gps) return;
     enc_c_pso(ce, gps);
     enc_c_dispatch(ce, MTLSizeMake((j->np + 31) / 32, j->dw.instances, j->gs->geo_invocations), MTLSizeMake(32, 1, 1));
@@ -1690,6 +1694,7 @@ static int geo_draw_gpu(NvProg *pr, const p_draw *dw0, const p_draw_idx *di0, ui
         enc_c_dispatch(ce0, MTLSizeMake(1, 1, 1), MTLSizeMake(tn, 1, 1));
     }
     enc_c_end(ce0);
+    ub_padded_prepare_sh(vs, 0, 1);
 
     MTL4RenderPassDescriptor *rd = [MTL4RenderPassDescriptor new]; rd.renderTargetWidth = rd.renderTargetHeight = rd.defaultRasterSampleCount = 1;
     id<MTL4RenderCommandEncoder> re = enc_r_begin(rd);

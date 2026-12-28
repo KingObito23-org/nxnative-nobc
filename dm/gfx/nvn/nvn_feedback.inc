@@ -193,6 +193,7 @@ static void tf_draw(NvProg *pr,const p_draw *dw,const p_draw_idx *di) {
         enc_close_blit();
         MTL4RenderPassDescriptor *rd=[MTL4RenderPassDescriptor new];rd.renderTargetWidth=rd.renderTargetHeight=rd.defaultRasterSampleCount=1;
         g_tf_enc=enc_r_begin(rd);g_tf_npass++;
+    ub_padded_prepare_sh(vs, 0, 1);
     }
     id<MTL4RenderCommandEncoder> en=g_tf_enc;enc_r_pso(en,ps);
     {int bad=bind_vbufs(en,&vs->rf,dw,NULL);if(bad>=0){RED_ONCE(158,"vertex stream %d's buffer %#llx is in no memory pool; draw skipped",bad,(unsigned long long)S.vbuf[bad].address);tf_pass_end();return;}}
@@ -215,6 +216,7 @@ static void tf_geometry(NvShader *reader,uint64_t indices,uint64_t args,uint32_t
     tf_pass_end();
     MTL4RenderPassDescriptor *rd=[MTL4RenderPassDescriptor new];rd.renderTargetWidth=rd.renderTargetHeight=rd.defaultRasterSampleCount=1;
     id<MTL4RenderCommandEncoder> en=enc_r_begin(rd);enc_r_pso(en,ps);g_sb_flip=0;args_dirty_all();encode_args(en,reader,0,1);
+    ub_padded_prepare_sh(reader, 0, 1);
     if(__builtin_expect(g_sb_flip,0)){g_sb_flip=0;id<MTLRenderPipelineState> rps=tf_pso(reader);if(rps)enc_r_pso(en,rps);}
     enc_r_vbuf(en,14,job);
     for(int b=0;b<4;b++)if(reader->tf_stride[b])enc_r_vbuf(en,TF_SLOT+b,dst[b]);
