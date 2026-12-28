@@ -36,8 +36,9 @@ on:
     inputs:
       prepared_build_url:
         description: "Direct https link to one prepared archive (.tar.zst/.tar/.tar.gz/.zip/.7z) or Google Drive share link"
-        required: true
+        required: false
         type: string
+        default: ""
       prepared_archive_password:
         description: "Password for an encrypted .7z/.zip prepared archive (or PREPARED_ARCHIVE_PASSWORD secret)"
         required: false
@@ -202,7 +203,9 @@ jobs:
               7z x "$ARCHIVE" "-o$STAGE_DIR" -y ${PW_ARG[@]+"${PW_ARG[@]}"} ;;
             *) echo "::error::Unsupported prepared archive kind: $KIND"; exit 1 ;;
           esac
-          rm -f "$ARCHIVE"
+rm -f "$ARCHIVE"
+          rm -rf "$RUNNER_TEMP/prepared-cache"
+          df -h "$RUNNER_TEMP"
           MARKER=""
           PROFILE="$GITHUB_WORKSPACE/dm/games/$TITLE_ID/game.tsv"
           if [ -f "$PROFILE" ]; then MARKER=$(awk -F '\t' '$1 == "romfs_marker" { print $2; exit }' "$PROFILE"); fi
@@ -366,7 +369,9 @@ jobs:
               7z x "$ARCHIVE" "-o$STAGE_DIR" -y ${PW_ARG[@]+"${PW_ARG[@]}"} ;;
             *) echo "::error::Unsupported prepared archive kind: $KIND"; exit 1 ;;
           esac
-          rm -f "$ARCHIVE"
+rm -f "$ARCHIVE"
+          rm -rf "$RUNNER_TEMP/prepared-cache"
+          df -h "$RUNNER_TEMP"
           MARKER=""
           PROFILE="$GITHUB_WORKSPACE/dm/games/$TITLE_ID/game.tsv"
           if [ -f "$PROFILE" ]; then MARKER=$(awk -F '\t' '$1 == "romfs_marker" { print $2; exit }' "$PROFILE"); fi
@@ -385,6 +390,8 @@ jobs:
           set -euo pipefail
           test -f win/merge_shader_shards.py || { echo "::error::win/merge_shader_shards.py missing on this branch"; exit 1; }
           "$PYTHON_BIN" win/merge_shader_shards.py "$GAME_BUILD/shader" "$RUNNER_TEMP"/shard-artifacts/*/
+          rm -rf "$RUNNER_TEMP/shard-artifacts"
+          df -h "$RUNNER_TEMP"
       - name: Write prod.keys and A14-A16 settings
         env:
           PROD_KEYS_CONTENT: ${{ secrets.PROD_KEYS }}
