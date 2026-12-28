@@ -18,6 +18,7 @@ workflows:
         PYTHONUNBUFFERED: "1"
         DM_GL_BC_FALLBACK: "auto"
         DM_NVN_BC_ALIAS: "1"
+        DM_NVN_SB_FITS: "0"
         DM_DELETE_PACKAGES_BEFORE_IPA: "1"
         REUSE_PREPARED_RUN_ID: "52183868359"
         REUSE_SHARD_RUN_ID: "52193754708"
@@ -90,7 +91,7 @@ workflows:
           set -euo pipefail
           "$PYTHON_BIN" win/merge_shader_shards.py "$GAME_BUILD/shader" "$CM_TMP"/shard-artifacts/*/
           rm -rf "$CM_TMP/shard-artifacts"
-          printf '%s\n' 'DM_NO_BC_ASTC=0' 'DM_NO_BC_CPU=bc1-3' 'DM_NVN_BC_ALIAS=1' 'DM_GL_BC_FALLBACK=auto' > "$CM_TMP/universal-env.txt"
+          printf '%s\n' 'DM_NO_BC_ASTC=0' 'DM_NO_BC_CPU=bc1-3' 'DM_NVN_BC_ALIAS=1' 'DM_NVN_SB_FITS=0' 'DM_GL_BC_FALLBACK=auto' > "$CM_TMP/universal-env.txt"
       - name: Build iPhone IPA (RomFS separate)
         script: |
           set -euo pipefail
