@@ -1,0 +1,111 @@
+# Codemagic final-only Mac IPA for KingObito23/nxnative-nobc (branch no-bc)
+# Reuses: kept archive WavyKisuke/WavyPorts run 52183868359, shader shards KingObito23/nxnative-nobc run 52193754708
+# Required Codemagic env vars: GITHUB_TOKEN, PREPARED_ARCHIVE_PASSWORD
+workflows:
+  final-ipa-macos:
+    name: Donkey Kong Bananza final IPA (macOS, reuse shards)
+    instance_type: mac_mini_m2
+    max_build_duration: 120
+    environment:
+      vars:
+        TITLE_ID: "040074A01BF12000"
+        PACKAGE_VERSION: "v0"
+        OUTPUT_NAME: "Donkey-Kong-Bananza"
+        DMSH_TARGETS: "ios"
+        J: "3"
+        PYTHONUNBUFFERED: "1"
+        DM_GL_BC_FALLBACK: "auto"
+        DM_NVN_BC_ALIAS: "1"
+        DM_DELETE_PACKAGES_BEFORE_IPA: "1"
+        REUSE_PREPARED_RUN_ID: "52183868359"
+        REUSE_SHARD_RUN_ID: "52193754708"
+    scripts:
+      - name: Check disk and Xcode
+        script: |
+          set -euo pipefail
+          export CM_TMP="${CM_BUILD_DIR:-$PWD}/.cm-tmp"
+          mkdir -p "$CM_TMP/output" "$CM_TMP/diagnostics"
+          echo "CM_TMP=$CM_TMP" >> "$CM_ENV"
+          df -h "$CM_TMP" /
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          xcrun -sdk iphoneos metal --version >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
+          test -n "${GITHUB_TOKEN:-}" || { echo "GITHUB_TOKEN env var missing in Codemagic"; exit 1; }
+          test -n "${PREPARED_ARCHIVE_PASSWORD:-}" || { echo "PREPARED_ARCHIVE_PASSWORD env var missing in Codemagic"; exit 1; }
+          for f in scripts/build_ipa_from_nsp.py win/download_artifact_parallel.py win/stage_extracted.py win/merge_shader_shards.py dm/tools/romfs_image.py; do test -f "$f" || { echo "missing $f"; exit 1; }; done
+      - name: Install dependencies
+        script: |
+          set -euo pipefail
+          for f in python@3.12 xcodegen zstd glslang; do brew list --versions "$f" >/dev/null 2>&1 || brew install "$f"; done
+          if ! command -v 7z >/dev/null 2>&1; then brew install sevenzip; fi
+          if ! command -v 7z >/dev/null 2>&1 && command -v 7zz >/dev/null 2>&1; then ln -sf "$(command -v 7zz)" "$(brew --prefix)/bin/7z" || true; fi
+          BASE_PY="$(brew --prefix python@3.12)/bin/python3.12"
+          "$BASE_PY" -m venv "$CM_TMP/universal-venv"
+          PY="$CM_TMP/universal-venv/bin/python"
+          "$PY" -m pip install --no-cache-dir --upgrade pip
+          "$PY" -m pip install --no-cache-dir lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd; python_version < '3.14'"
+          echo "PYTHON_BIN=$PY" >> "$CM_ENV"
+      - name: Download kept prepared archive artifact
+        script: |
+          set -euo pipefail
+          mkdir -p "$CM_TMP/prepared-cache"
+          GH_TOKEN="$GITHUB_TOKEN" "$PYTHON_BIN" win/download_artifact_parallel.py --repo WavyKisuke/WavyPorts --run-id "$REUSE_PREPARED_RUN_ID" --name "prepared-archive-$TITLE_ID" --out "$CM_TMP/prepared-cache"
+          df -h "$CM_TMP"
+      - name: Extract and stage prepared game build
+        script: |
+          set -euo pipefail
+          DOWNLOAD_DIR="$CM_TMP/prepared"; STAGE_DIR="$DOWNLOAD_DIR/stage"
+          mkdir -p "$DOWNLOAD_DIR" "$STAGE_DIR"
+          ARCHIVE="$DOWNLOAD_DIR/prepared-archive"
+          CACHED_ARCHIVE="$CM_TMP/prepared-cache/prepared-archive"
+          CACHED_KIND_FILE="$CM_TMP/prepared-cache/prepared-archive.kind"
+          test -f "$CACHED_ARCHIVE" || { echo "kept archive missing"; ls -la "$CM_TMP/prepared-cache"; exit 1; }
+          ln "$CACHED_ARCHIVE" "$ARCHIVE" 2>/dev/null || cp "$CACHED_ARCHIVE" "$ARCHIVE"
+          if [ -f "$CACHED_KIND_FILE" ]; then KIND=$(tr -d '[:space:]' < "$CACHED_KIND_FILE"); else KIND="7z"; fi
+          case "$KIND" in
+            tar.zst) zstd -t "$ARCHIVE"; zstd -d -c "$ARCHIVE" | tar -xf - -C "$STAGE_DIR" ;;
+            tar) tar -xf "$ARCHIVE" -C "$STAGE_DIR" ;;
+            tar.gz) tar -xzf "$ARCHIVE" -C "$STAGE_DIR" ;;
+            zip|7z) 7z x "$ARCHIVE" "-o$STAGE_DIR" -y "-p$PREPARED_ARCHIVE_PASSWORD" ;;
+            *) echo "Unsupported kind: $KIND"; exit 1 ;;
+          esac
+          rm -f "$ARCHIVE"; rm -rf "$CM_TMP/prepared-cache"
+          MARKER=""; PROFILE="${CM_BUILD_DIR:-$PWD}/dm/games/$TITLE_ID/game.tsv"
+          if [ -f "$PROFILE" ]; then MARKER=$(awk -F '\t' '$1 == "romfs_marker" { print $2; exit }' "$PROFILE"); fi
+          : > "$CM_TMP/stage.env"
+          "$PYTHON_BIN" win/stage_extracted.py --stage "$STAGE_DIR" --title-id "$TITLE_ID" --package-version "$PACKAGE_VERSION" --marker "$MARKER" --github-env "$CM_TMP/stage.env"
+          cat "$CM_TMP/stage.env" >> "$CM_ENV"
+          echo "STAGE_DIR=$STAGE_DIR" >> "$CM_ENV"
+          df -h "$CM_TMP"
+      - name: Download shader shards
+        script: |
+          set -euo pipefail
+          mkdir -p "$CM_TMP/shard-artifacts"
+          GH_TOKEN="$GITHUB_TOKEN" "$PYTHON_BIN" win/download_artifact_parallel.py --repo KingObito23/nxnative-nobc --run-id "$REUSE_SHARD_RUN_ID" --name "shader-shard-macOS-" --out "$CM_TMP/shard-artifacts"
+          df -h "$CM_TMP"
+      - name: Merge shader shards and write BC exact settings
+        script: |
+          set -euo pipefail
+          "$PYTHON_BIN" win/merge_shader_shards.py "$GAME_BUILD/shader" "$CM_TMP"/shard-artifacts/*/
+          rm -rf "$CM_TMP/shard-artifacts"
+          printf '%s\n' 'DM_NO_BC_ASTC=0' 'DM_NO_BC_CPU=bc1-3' 'DM_NVN_BC_ALIAS=1' 'DM_GL_BC_FALLBACK=auto' > "$CM_TMP/universal-env.txt"
+      - name: Build iPhone IPA (RomFS separate)
+        script: |
+          set -euo pipefail
+          mkdir -p "$CM_TMP/output"; IPA="$CM_TMP/output/${OUTPUT_NAME}.ipa"
+          if [ "${EXTRACTED:-0}" = "1" ]; then
+            "$PYTHON_BIN" scripts/build_ipa_from_nsp.py "$GAME_BUILD" --existing-build --title-id "$TITLE_ID" --package "$PACKAGE_VERSION" --platform ios --gpu none --allow-other-metal --romfs separate --keep-extracted --env-file "$CM_TMP/universal-env.txt" --out "$IPA" --progress lines
+          else
+            "$PYTHON_BIN" scripts/build_ipa_from_nsp.py "$GAME_INPUT" --title-id "$TITLE_ID" --package "$PACKAGE_VERSION" --platform ios --build-root "$STAGE_DIR" --gpu none --allow-other-metal --romfs separate --keep-extracted --env-file "$CM_TMP/universal-env.txt" --out "$IPA" --progress lines
+          fi
+      - name: Verify IPA and RomFS identity
+        script: |
+          set -euo pipefail
+          IPA="$CM_TMP/output/${OUTPUT_NAME}.ipa"; test -s "$IPA" || { echo "IPA not found"; exit 1; }
+          unzip -l "$IPA" | tail -3; stat -f 'IPA bytes: %z' "$IPA"
+          IMG=$(find "$CM_TMP/prepared/stage" -path '*/extract/v*/RomFS.img' -type f | sort | tail -1)
+          if [ -n "$IMG" ]; then "$PYTHON_BIN" -I dm/tools/romfs_image.py --identity "$IMG" | tee "$CM_TMP/diagnostics/romfs-identity.txt" || true; stat -f 'RomFS.img bytes: %z' "$IMG"; fi
+          find "$CM_TMP/prepared/stage" -path '*_build/logs/*' \( -name '*.log' -o -name '*.txt' \) -exec cp -f {} "$CM_TMP/diagnostics/" \; 2>/dev/null || true
+    artifacts:
+      - .cm-tmp/output/*.ipa
+      - .cm-tmp/diagnostics/*
