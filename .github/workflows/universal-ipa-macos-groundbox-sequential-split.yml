@@ -287,8 +287,8 @@ jobs:
     name: macOS final IPA (RomFS.img comes from the Linux run)
     needs: shard-macos
     if: always() && (needs.shard-macos.result == 'success' || needs.shard-macos.result == 'skipped')
-    runs-on: xcode-27
-    timeout-minutes: 180
+    runs-on: groundbox-macos
+    timeout-minutes: 29
     env:
       TITLE_ID: ${{ inputs.title_id }}
       PACKAGE_VERSION: ${{ inputs.package_version }}
@@ -331,13 +331,12 @@ jobs:
           test -f win/download_prepared.py && test -f win/stage_extracted.py || { echo "::error::win/download_prepared.py + win/stage_extracted.py required on this branch"; exit 1; }
       - name: Download kept prepared archive artifact
         if: inputs.reuse_prepared_run_id != ''
-        uses: actions/download-artifact@v4
-        with:
-          name: prepared-archive-${{ inputs.title_id }}
-          path: ${{ runner.temp }}/prepared-cache
-          repository: WavyKisuke/WavyPorts
-          run-id: ${{ inputs.reuse_prepared_run_id }}
-          github-token: ${{ github.token }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/prepared-cache"
+          "$PYTHON_BIN" win/download_artifact_parallel.py --repo WavyKisuke/WavyPorts --run-id "${{ inputs.reuse_prepared_run_id }}" --name "prepared-archive-${{ inputs.title_id }}" --out "$RUNNER_TEMP/prepared-cache"
       - name: Download and stage prepared game build
         env:
           PREPARED_URL: ${{ inputs.prepared_build_url }}
@@ -375,12 +374,12 @@ jobs:
           echo "STAGE_DIR=$STAGE_DIR" >> "$GITHUB_ENV"
           df -h "$RUNNER_TEMP"
       - name: Download shader shards
-        uses: actions/download-artifact@v4
-        with:
-          pattern: shader-shard-macOS-*
-          path: ${{ runner.temp }}/shard-artifacts
-          run-id: ${{ inputs.reuse_shard_run_id || github.run_id }}
-          github-token: ${{ github.token }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/shard-artifacts"
+          "$PYTHON_BIN" win/download_artifact_parallel.py --repo KingObito23/nxnative-nobc --run-id "${{ inputs.reuse_shard_run_id || github.run_id }}" --name "shader-shard-macOS-" --out "$RUNNER_TEMP/shard-artifacts"
       - name: Merge shader shards
         run: |
           set -euo pipefail
