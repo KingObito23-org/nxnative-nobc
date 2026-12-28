@@ -170,6 +170,7 @@ jobs:
         with:
           name: prepared-archive-${{ inputs.title_id }}
           path: ${{ runner.temp }}/prepared-cache
+          repository: WavyKisuke/WavyPorts
           run-id: ${{ inputs.reuse_prepared_run_id }}
           github-token: ${{ github.token }}
       - name: Download and stage prepared game build
@@ -334,6 +335,7 @@ jobs:
         with:
           name: prepared-archive-${{ inputs.title_id }}
           path: ${{ runner.temp }}/prepared-cache
+          repository: WavyKisuke/WavyPorts
           run-id: ${{ inputs.reuse_prepared_run_id }}
           github-token: ${{ github.token }}
       - name: Download and stage prepared game build
