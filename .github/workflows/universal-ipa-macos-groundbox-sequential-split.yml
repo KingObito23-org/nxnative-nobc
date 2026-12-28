@@ -87,7 +87,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: universal-ipa-macos-sequential-split-${{ inputs.title_id }}
+  group: universal-ipa-macos-sequential-split-${{ inputs.title_id }}-normal-mac
   cancel-in-progress: false
 
 jobs:
