@@ -203,7 +203,7 @@ jobs:
               7z x "$ARCHIVE" "-o$STAGE_DIR" -y ${PW_ARG[@]+"${PW_ARG[@]}"} ;;
             *) echo "::error::Unsupported prepared archive kind: $KIND"; exit 1 ;;
           esac
-rm -f "$ARCHIVE"
+          rm -f "$ARCHIVE"
           rm -rf "$RUNNER_TEMP/prepared-cache"
           df -h "$RUNNER_TEMP"
           MARKER=""
@@ -369,7 +369,7 @@ rm -f "$ARCHIVE"
               7z x "$ARCHIVE" "-o$STAGE_DIR" -y ${PW_ARG[@]+"${PW_ARG[@]}"} ;;
             *) echo "::error::Unsupported prepared archive kind: $KIND"; exit 1 ;;
           esac
-rm -f "$ARCHIVE"
+          rm -f "$ARCHIVE"
           rm -rf "$RUNNER_TEMP/prepared-cache"
           df -h "$RUNNER_TEMP"
           MARKER=""
