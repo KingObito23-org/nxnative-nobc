@@ -7,7 +7,9 @@
 # stay unchanged, and the shader and variant caches keep separate entries keyed by the actual compiler and its SDK.
 # A missing tool, another translator or another SPIRV-Cross always fails (a missing iOS compiler only when the build compiles for iOS). On the maintainer's Mac dmsh_build.py
 # keeps the strict check, while CI and local pre-push checks run --check-metal (minimum + recommended). This wrapper is not part of the chain version.
-# Usage: own_compilers.py <dmsh_build.py arguments>   (the environment as for dmsh_build.py)
+# Usage: own_compilers.py <dmsh_build.py arguments> [--want-file <file>]   (the environment as for dmsh_build.py;
+#        --want-file appends the file's keys, one per line, as dmsh_build.py want arguments: a shader shard's
+#        subset is ~15k keys, over Windows' command-line limit on argv, but this wrapper expands it in-process)
 #        own_compilers.py --check-metal              only the Metal compiler check: exit 1 when it would stop the build (minimum + recommended, printing a note when newer/other >= minimum)
 import os, re, sys, runpy, subprocess
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE); import dmsh_chain, tool_lock
@@ -104,6 +106,14 @@ def check_tools():
         print(untested_metal_note(own, override=bool(below and allowed())), flush=True)
     return []
 
+def expand_want(argv):
+    """argv with a trailing --want-file <file> replaced by the file's keys (one per line, blanks and # comments skipped)"""
+    if len(argv) >= 2 and argv[-2] == '--want-file':
+        with open(argv[-1], encoding='utf-8') as f: keys = [ln.strip() for ln in f if ln.strip() and not ln.lstrip().startswith('#')]
+        return argv[:-2] + keys
+    return argv
+
+
 if __name__ == '__main__':
     if sys.argv[1:] == ['--check-metal']:
         stop, note = inspect_metal()
@@ -111,5 +121,5 @@ if __name__ == '__main__':
         if note: print(note)
         sys.exit(0)
     tool_lock.check_tools = check_tools   # dmsh_build.py imports the same module object and calls it through the module
-    sys.argv = [os.path.join(HERE, 'dmsh_build.py'), *sys.argv[1:]]
+    sys.argv = [os.path.join(HERE, 'dmsh_build.py'), *expand_want(sys.argv[1:])]
     runpy.run_path(sys.argv[0], run_name='__main__')
