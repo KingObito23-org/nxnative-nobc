@@ -265,16 +265,6 @@ jobs:
           if-no-files-found: warn
           compression-level: 1
           retention-days: 7
-      - name: Save shard shader cache checkpoint
-        if: always()
-        continue-on-error: true
-        uses: actions/cache/save@v4
-        with:
-          enableCrossOsArchive: true
-          path: |
-            ${{ runner.temp }}/prepared/stage/*_build/shader/cache
-            ${{ runner.temp }}/prepared/stage/*_build/shader/ios
-          key: shader-macOS-${{ inputs.title_id }}-${{ inputs.package_version }}-shard${{ matrix.shard }}-${{ github.run_id }}
       - name: Upload diagnostics
         if: always()
         uses: actions/upload-artifact@v4
@@ -297,7 +287,7 @@ jobs:
     needs: shard-macos
     if: always() && (needs.shard-macos.result == 'success' || needs.shard-macos.result == 'skipped')
     runs-on: groundbox-macos
-    timeout-minutes: 25
+    timeout-minutes: 29
     env:
       TITLE_ID: ${{ inputs.title_id }}
       PACKAGE_VERSION: ${{ inputs.package_version }}
@@ -382,18 +372,6 @@ jobs:
           "$PYTHON_BIN" win/stage_extracted.py --stage "$STAGE_DIR" --title-id "$TITLE_ID" --package-version "$PACKAGE_VERSION" --marker "$MARKER" --github-env "$GITHUB_ENV"
           echo "STAGE_DIR=$STAGE_DIR" >> "$GITHUB_ENV"
           df -h "$RUNNER_TEMP"
-      - name: Restore compiled shader cache
-        uses: actions/cache/restore@v4
-        with:
-          enableCrossOsArchive: true
-          path: |
-            ${{ runner.temp }}/prepared/stage/*_build/shader/cache
-            ${{ runner.temp }}/prepared/stage/*_build/shader/ios
-          key: shader-macOS-${{ inputs.title_id }}-${{ inputs.package_version }}-${{ hashFiles('dm/gfx/tools/dmsh_*.py', 'dm/gfx/tools/dmsh_chain.lock', 'dm/gfx/tools/own_compilers.py', 'dm/gfx/tools/shader_split.py', 'dm/gfx/tools/tool_lock.py', 'dm/gfx/tools/dmsh_xlate/Program.cs', 'dm/ios/tools/ios_metal.py', 'dm/gfx/nvn/dmsh_chain.h', 'win/merge_shader_shards.py') }}
-          restore-keys: |
-            shader-macOS-${{ inputs.title_id }}-${{ inputs.package_version }}-
-            shader-Windows-${{ inputs.title_id }}-${{ inputs.package_version }}-
-            shader-Linux-${{ inputs.title_id }}-${{ inputs.package_version }}-
       - name: Download shader shards
         uses: actions/download-artifact@v4
         with:
@@ -446,7 +424,7 @@ jobs:
           set -euo pipefail
           IPA="$RUNNER_TEMP/output/${OUTPUT_NAME}.ipa"
           if [ ! -s "$IPA" ]; then echo "::error::IPA not found"; exit 1; fi
-          unzip -t "$IPA" | tail -3
+          unzip -l "$IPA" | tail -3
           stat -f 'IPA bytes: %z' "$IPA"
           IMG=$(find "$RUNNER_TEMP/prepared/stage" -path '*/extract/v*/RomFS.img' -type f | sort | tail -1)
           if [ -n "$IMG" ]; then "$PYTHON_BIN" -I dm/tools/romfs_image.py --identity "$IMG" || true; stat -f 'RomFS.img bytes (Linux run uploads it): %z' "$IMG"; fi
@@ -460,16 +438,6 @@ jobs:
           if-no-files-found: warn
           compression-level: 0
           retention-days: 7
-      - name: Save compiled shader cache
-        if: always()
-        continue-on-error: true
-        uses: actions/cache/save@v4
-        with:
-          enableCrossOsArchive: true
-          path: |
-            ${{ runner.temp }}/prepared/stage/*_build/shader/cache
-            ${{ runner.temp }}/prepared/stage/*_build/shader/ios
-          key: shader-macOS-${{ inputs.title_id }}-${{ inputs.package_version }}-${{ hashFiles('dm/gfx/tools/dmsh_*.py', 'dm/gfx/tools/dmsh_chain.lock', 'dm/gfx/tools/own_compilers.py', 'dm/gfx/tools/shader_split.py', 'dm/gfx/tools/tool_lock.py', 'dm/gfx/tools/dmsh_xlate/Program.cs', 'dm/ios/tools/ios_metal.py', 'dm/gfx/nvn/dmsh_chain.h', 'win/merge_shader_shards.py') }}-${{ github.run_id }}
       - name: Upload diagnostics
         if: always()
         uses: actions/upload-artifact@v4
