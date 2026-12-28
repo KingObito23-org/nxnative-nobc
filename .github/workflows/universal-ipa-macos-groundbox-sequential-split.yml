@@ -1,0 +1,491 @@
+name: Universal IPA Builder (macOS Groundbox sequential split, IPA only)
+
+# SEQUENTIAL split: one Mac runner at a time (matrix max-parallel: 1,
+# needs chain preflight -> shards -> final). No parallel Mac shards.
+# Split for the Groundbox free-plan 30-minute Mac job cap (observed
+# 2026-12-27: jobs stopped ~30m; timeout-minutes: 360 does not lift the
+# platform cap). Pair with ONE Linux run for the RomFS image:
+#   Linux (WavyPorts universal-ipa.yml, runner=linux, shards=4,
+#   output_mode=both) -> IPA + RomFS.img, no 30m cap (ubuntu-latest).
+#   macOS (this file, groundbox-macos) -> IPA only; never uploads the
+#   ~9-19 GiB RomFS.img or a kept prepared archive (both ate the cap).
+# RomFS.img identity is title/version based, so the Linux image imports
+# into the macOS IPA (verify romfs identity lines match before testing).
+#
+# Per-job budget (Donkey Kong Bananza run #4 observed: setup ~1m,
+# download+stage 14m32s for the 18.0 GiB archive, 22,662 shaders 76%
+# in ~14m single-job => ~18-19m full compile):
+#   shard x4 parallel: 1 + 14.5 + ~5 compile + ~1-2 upload  ~= 22-23m
+#   final IPA:         1 + 14.5 + merge ~1 + pack/host ~5-8 + IPA
+#                      upload (small)                       ~= 22-25m
+# timeout-minutes: 25 forces the always() uploads to checkpoint before
+# the 30m platform kill. If download slows, raise shards to 8 (compile
+# ~2.5m/shard) -- download+stage is then the floor at ~15.5m/job.
+# Every job re-downloads the archive (fresh runner, no shared disk);
+# that is the price of the cap. reuse_shard_run_id skips the matrix
+# after a final-job failure (shard artifacts, 1-day retention).
+#
+# Requires on the dispatched branch: win/download_prepared.py,
+# win/stage_extracted.py, win/merge_shader_shards.py (companion file,
+# needs dm/tools/romfs.py + shader_cache.py + shader_lib.py), and
+# scripts/build_ipa_from_nsp.py with --shader-shard/--shaders-only.
+# prepared_build_url/password are dispatch inputs only, never committed.
+
+on:
+  workflow_dispatch:
+    inputs:
+      prepared_build_url:
+        description: "Direct https link to one prepared archive (.tar.zst/.tar/.tar.gz/.zip/.7z) or Google Drive share link"
+        required: true
+        type: string
+      prepared_archive_password:
+        description: "Password for an encrypted .7z/.zip prepared archive (or PREPARED_ARCHIVE_PASSWORD secret)"
+        required: false
+        type: string
+        default: ""
+      reuse_prepared_run_id:
+        description: "Reuse kept prepared-archive artifact from this run ID instead of downloading"
+        required: false
+        type: string
+        default: ""
+      reuse_shard_run_id:
+        description: "Reuse shader-shard-macOS-* artifacts from this run ID, skip matrix (1-day retention)"
+        required: false
+        type: string
+        default: ""
+      title_id:
+        description: "Game title ID (16 hex; Donkey Kong Bananza dump = 040074A01BF12000)"
+        required: true
+        type: string
+        default: "040074A01BF12000"
+      package_version:
+        description: "Game package version (v0 or v524288)"
+        required: true
+        type: string
+        default: "v0"
+      output_name:
+        description: "Output name without .ipa"
+        required: true
+        type: string
+        default: "Donkey-Kong-Bananza"
+      shards:
+        description: "Shader shards (run sequentially, one Mac at a time)"
+        required: true
+        type: choice
+        default: "4"
+        options: ["4", "8"]
+      bc_mode:
+        description: "A14-A16 BC: exact RGBA8 (pixel-exact) or ASTC 4x4 (same size/mips)"
+        required: true
+        type: choice
+        default: exact
+        options: [exact, astc]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: universal-ipa-macos-sequential-split-${{ inputs.title_id }}
+  cancel-in-progress: false
+
+jobs:
+  preflight-linux:
+    name: Preflight (builder shard support, no Mac minutes)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify shard transplant is present
+        run: |
+          set -euo pipefail
+          fail=0
+          for f in scripts/build_ipa_from_nsp.py win/download_prepared.py win/stage_extracted.py win/merge_shader_shards.py dm/tools/romfs.py dm/tools/shader_cache.py dm/tools/shader_lib.py dm/gfx/tools/own_compilers.py; do
+            if [ ! -f "$f" ]; then echo "::error::missing $f on this branch"; fail=1; fi
+          done
+          for pat in --shader-shard --shaders-only --existing-build parse_shader_shard shard_subset; do
+            if ! grep -q -- "$pat" scripts/build_ipa_from_nsp.py; then echo "::error::builder lacks $pat (port shard hunks, do not dispatch Mac jobs)"; fail=1; fi
+          done
+          grep -q -- --want-file dm/gfx/tools/own_compilers.py || { echo "::error::own_compilers.py lacks --want-file"; fail=1; }
+          python3 -m py_compile scripts/build_ipa_from_nsp.py win/merge_shader_shards.py win/download_prepared.py win/stage_extracted.py
+          [ "$fail" -eq 0 ] || exit 1
+          echo "preflight ok: shard support present"
+  shard-macos:
+    name: Shader shard macOS ${{ matrix.shard }}/${{ inputs.shards }}
+    needs: preflight-linux
+    if: inputs.reuse_shard_run_id == ''
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        shard: ${{ fromJSON(inputs.shards == '8' && '[0,1,2,3,4,5,6,7]' || '[0,1,2,3]') }}
+    runs-on: groundbox-macos
+    timeout-minutes: 25
+    env:
+      TITLE_ID: ${{ inputs.title_id }}
+      PACKAGE_VERSION: ${{ inputs.package_version }}
+      OUTPUT_NAME: ${{ inputs.output_name }}
+      PYTHONUNBUFFERED: "1"
+      DMSH_TARGETS: "ios"
+      J: "3"
+      DM_GL_BC_FALLBACK: "auto"
+      DM_NVN_BC_ALIAS: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check disk and Xcode
+        run: |
+          set -euo pipefail
+          df -h "$RUNNER_TEMP" /
+          rm -rf "$HOME/Library/Developer/Xcode/DerivedData" "$HOME/Library/Caches/Homebrew" "$HOME/Library/Caches/pip" 2>/dev/null || true
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          xcrun -sdk iphoneos metal --version >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
+      - name: Install dependencies
+        run: |
+          set -euo pipefail
+          for f in python@3.12 xcodegen zstd glslang; do brew list --versions "$f" >/dev/null 2>&1 || brew install "$f"; done
+          if ! command -v 7z >/dev/null 2>&1; then brew install sevenzip; fi
+          if ! command -v 7z >/dev/null 2>&1 && command -v 7zz >/dev/null 2>&1; then ln -sf "$(command -v 7zz)" "$(brew --prefix)/bin/7z" || true; fi
+          BASE_PY="$(brew --prefix python@3.12)/bin/python3.12"
+          "$BASE_PY" -m venv "$RUNNER_TEMP/universal-venv"
+          PY="$RUNNER_TEMP/universal-venv/bin/python"
+          "$PY" -m pip install --no-cache-dir --upgrade pip
+          "$PY" -m pip install --no-cache-dir lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd; python_version < '3.14'"
+          echo "PYTHON_BIN=$PY" >> "$GITHUB_ENV"
+      - name: Validate inputs
+        run: |
+          set -euo pipefail
+          case "$TITLE_ID" in *[!0-9A-Fa-f]*|"") echo "::error::title_id must be 16 hex"; exit 1;; esac
+          [ "${#TITLE_ID}" -eq 16 ] || { echo "::error::title_id must be 16 hex"; exit 1; }
+          test -f win/download_prepared.py && test -f win/stage_extracted.py || { echo "::error::win/download_prepared.py + win/stage_extracted.py required on this branch"; exit 1; }
+      - name: Download kept prepared archive artifact
+        if: inputs.reuse_prepared_run_id != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: prepared-archive-${{ inputs.title_id }}
+          path: ${{ runner.temp }}/prepared-cache
+          run-id: ${{ inputs.reuse_prepared_run_id }}
+          github-token: ${{ github.token }}
+      - name: Download and stage prepared game build
+        env:
+          PREPARED_URL: ${{ inputs.prepared_build_url }}
+          PREPARED_ARCHIVE_PASSWORD: ${{ inputs.prepared_archive_password || secrets.PREPARED_ARCHIVE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          DOWNLOAD_DIR="$RUNNER_TEMP/prepared"; STAGE_DIR="$DOWNLOAD_DIR/stage"
+          mkdir -p "$DOWNLOAD_DIR" "$STAGE_DIR"
+          ARCHIVE="$DOWNLOAD_DIR/prepared-archive"
+          CACHED_ARCHIVE="$RUNNER_TEMP/prepared-cache/prepared-archive"
+          CACHED_KIND_FILE="$RUNNER_TEMP/prepared-cache/prepared-archive.kind"
+          if [ -f "$CACHED_ARCHIVE" ] && [ -f "$CACHED_KIND_FILE" ]; then
+            ln "$CACHED_ARCHIVE" "$ARCHIVE" 2>/dev/null || cp "$CACHED_ARCHIVE" "$ARCHIVE"
+            KIND=$(tr -d '[:space:]' < "$CACHED_KIND_FILE")
+            echo "PREPARED_ARCHIVE_KIND=$KIND" >> "$GITHUB_ENV"
+          else
+            "$PYTHON_BIN" win/download_prepared.py --out "$ARCHIVE" --github-env "$GITHUB_ENV"
+            KIND=$(grep '^PREPARED_ARCHIVE_KIND=' "$GITHUB_ENV" | tail -n 1 | cut -d= -f2)
+          fi
+          case "$KIND" in
+            tar.zst) zstd -t "$ARCHIVE"; zstd -d -c "$ARCHIVE" | tar -xf - -C "$STAGE_DIR" ;;
+            tar) tar -xf "$ARCHIVE" -C "$STAGE_DIR" ;;
+            tar.gz) tar -xzf "$ARCHIVE" -C "$STAGE_DIR" ;;
+            zip|7z)
+              PW_ARG=()
+              if [ -n "${PREPARED_ARCHIVE_PASSWORD:-}" ]; then echo "::add-mask::$PREPARED_ARCHIVE_PASSWORD"; PW_ARG=("-p$PREPARED_ARCHIVE_PASSWORD"); fi
+              7z x "$ARCHIVE" "-o$STAGE_DIR" -y ${PW_ARG[@]+"${PW_ARG[@]}"} ;;
+            *) echo "::error::Unsupported prepared archive kind: $KIND"; exit 1 ;;
+          esac
+          rm -f "$ARCHIVE"
+          MARKER=""
+          PROFILE="$GITHUB_WORKSPACE/dm/games/$TITLE_ID/game.tsv"
+          if [ -f "$PROFILE" ]; then MARKER=$(awk -F '\t' '$1 == "romfs_marker" { print $2; exit }' "$PROFILE"); fi
+          "$PYTHON_BIN" win/stage_extracted.py --stage "$STAGE_DIR" --title-id "$TITLE_ID" --package-version "$PACKAGE_VERSION" --marker "$MARKER" --github-env "$GITHUB_ENV"
+          echo "STAGE_DIR=$STAGE_DIR" >> "$GITHUB_ENV"
+          df -h "$RUNNER_TEMP"
+      - name: Restore compiled shader cache
+        uses: actions/cache/restore@v4
+        with:
+          enableCrossOsArchive: true
+          path: |
+            ${{ runner.temp }}/prepared/stage/*_build/shader/cache
+            ${{ runner.temp }}/prepared/stage/*_build/shader/ios
+          key: shader-macOS-${{ inputs.title_id }}-${{ inputs.package_version }}-${{ hashFiles('dm/gfx/tools/dmsh_*.py', 'dm/gfx/tools/dmsh_chain.lock', 'dm/gfx/tools/own_compilers.py', 'dm/gfx/tools/shader_split.py', 'dm/gfx/tools/tool_lock.py', 'dm/gfx/tools/dmsh_xlate/Program.cs', 'dm/ios/tools/ios_metal.py', 'dm/gfx/nvn/dmsh_chain.h', 'win/merge_shader_shards.py') }}
+          restore-keys: |
+            shader-macOS-${{ inputs.title_id }}-${{ inputs.package_version }}-
+            shader-Windows-${{ inputs.title_id }}-${{ inputs.package_version }}-
+            shader-Linux-${{ inputs.title_id }}-${{ inputs.package_version }}-
+      - name: Write prod.keys and A14-A16 settings
+        env:
+          PROD_KEYS_CONTENT: ${{ secrets.PROD_KEYS }}
+          BC_MODE: ${{ inputs.bc_mode }}
+        run: |
+          set -euo pipefail
+          if [ "${EXTRACTED:-0}" = "1" ] || [ "${NEEDS_KEYS:-1}" = "0" ]; then
+            echo "Layout ${LAYOUT:-}: prod.keys not needed."
+          else
+            test -n "$PROD_KEYS_CONTENT" || { echo "::error::Package layout needs PROD_KEYS secret"; exit 1; }
+            printf '%s' "$PROD_KEYS_CONTENT" > "$RUNNER_TEMP/prod.keys"; chmod 600 "$RUNNER_TEMP/prod.keys"
+            echo "PROD_KEYS_PATH=$RUNNER_TEMP/prod.keys" >> "$GITHUB_ENV"
+          fi
+          if [ "$BC_MODE" = "astc" ]; then
+            printf '%s\n' 'DM_NO_BC_ASTC=all' 'DM_NVN_BC_ALIAS=1' 'DM_GL_BC_FALLBACK=auto' > "$RUNNER_TEMP/universal-env.txt"
+          else
+            printf '%s\n' 'DM_NO_BC_ASTC=0' 'DM_NO_BC_CPU=bc1-3' 'DM_NVN_BC_ALIAS=1' 'DM_GL_BC_FALLBACK=auto' > "$RUNNER_TEMP/universal-env.txt"
+          fi
+      - name: Compile shader shard
+        id: build
+        continue-on-error: true
+        env:
+          DM_DELETE_PACKAGES_BEFORE_IPA: "1"
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/output"
+          IPA="$RUNNER_TEMP/output/${OUTPUT_NAME}.ipa"
+          if [ "${EXTRACTED:-0}" = "1" ]; then
+            "$PYTHON_BIN" scripts/build_ipa_from_nsp.py "$GAME_BUILD" --existing-build --title-id "$TITLE_ID" --package "$PACKAGE_VERSION" --platform ios --gpu none --allow-other-metal --romfs separate --keep-extracted --env-file "$RUNNER_TEMP/universal-env.txt" --shader-shard "${{ matrix.shard }}/${{ inputs.shards }}" --shaders-only --out "$IPA" --progress lines
+          else
+            KEYS_ARG=(); if [ -n "${PROD_KEYS_PATH:-}" ]; then KEYS_ARG=(-k "$PROD_KEYS_PATH"); fi
+            "$PYTHON_BIN" scripts/build_ipa_from_nsp.py "$GAME_INPUT" ${KEYS_ARG[@]+"${KEYS_ARG[@]}"} --title-id "$TITLE_ID" --package "$PACKAGE_VERSION" --platform ios --build-root "$STAGE_DIR" --gpu none --allow-other-metal --romfs separate --keep-extracted --env-file "$RUNNER_TEMP/universal-env.txt" --shader-shard "${{ matrix.shard }}/${{ inputs.shards }}" --shaders-only --out "$IPA" --progress lines
+          fi
+      - name: Upload shader shard
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          overwrite: true
+          name: shader-shard-macOS-${{ matrix.shard }}
+          path: |
+            ${{ runner.temp }}/prepared/stage/*_build/shader/cache
+            ${{ runner.temp }}/prepared/stage/*_build/shader/ios
+          if-no-files-found: warn
+          compression-level: 1
+          retention-days: 7
+      - name: Save shard shader cache checkpoint
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          enableCrossOsArchive: true
+          path: |
+            ${{ runner.temp }}/prepared/stage/*_build/shader/cache
+            ${{ runner.temp }}/prepared/stage/*_build/shader/ios
+          key: shader-macOS-${{ inputs.title_id }}-${{ inputs.package_version }}-shard${{ matrix.shard }}-${{ github.run_id }}
+      - name: Upload diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.output_name }}-macOS-diagnostics-shard-${{ matrix.shard }}
+          path: |
+            ${{ runner.temp }}/prepared/stage/*_build/logs/*.log
+            ${{ runner.temp }}/prepared/stage/*_build/logs/*.txt
+          if-no-files-found: ignore
+          compression-level: 6
+          retention-days: 7
+      - name: Fail if shard compile failed
+        if: always() && steps.build.outcome != 'success'
+        run: |
+          echo "::error::Shader shard compile incomplete; partial shard artifact uploaded for reuse."
+          exit 1
+
+  final-macos-ipa:
+    name: macOS final IPA (RomFS.img comes from the Linux run)
+    needs: shard-macos
+    if: always() && (needs.shard-macos.result == 'success' || needs.shard-macos.result == 'skipped')
+    runs-on: groundbox-macos
+    timeout-minutes: 25
+    env:
+      TITLE_ID: ${{ inputs.title_id }}
+      PACKAGE_VERSION: ${{ inputs.package_version }}
+      OUTPUT_NAME: ${{ inputs.output_name }}
+      PYTHONUNBUFFERED: "1"
+      DMSH_TARGETS: "ios"
+      J: "3"
+      DM_GL_BC_FALLBACK: "auto"
+      DM_NVN_BC_ALIAS: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check disk and Xcode
+        run: |
+          set -euo pipefail
+          df -h "$RUNNER_TEMP" /
+          rm -rf "$HOME/Library/Developer/Xcode/DerivedData" "$HOME/Library/Caches/Homebrew" "$HOME/Library/Caches/pip" 2>/dev/null || true
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          xcrun -sdk iphoneos metal --version >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
+      - name: Install dependencies
+        run: |
+          set -euo pipefail
+          for f in python@3.12 xcodegen zstd glslang; do brew list --versions "$f" >/dev/null 2>&1 || brew install "$f"; done
+          if ! command -v 7z >/dev/null 2>&1; then brew install sevenzip; fi
+          if ! command -v 7z >/dev/null 2>&1 && command -v 7zz >/dev/null 2>&1; then ln -sf "$(command -v 7zz)" "$(brew --prefix)/bin/7z" || true; fi
+          BASE_PY="$(brew --prefix python@3.12)/bin/python3.12"
+          "$BASE_PY" -m venv "$RUNNER_TEMP/universal-venv"
+          PY="$RUNNER_TEMP/universal-venv/bin/python"
+          "$PY" -m pip install --no-cache-dir --upgrade pip
+          "$PY" -m pip install --no-cache-dir lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd; python_version < '3.14'"
+          echo "PYTHON_BIN=$PY" >> "$GITHUB_ENV"
+      - name: Validate inputs
+        run: |
+          set -euo pipefail
+          case "$TITLE_ID" in *[!0-9A-Fa-f]*|"") echo "::error::title_id must be 16 hex"; exit 1;; esac
+          [ "${#TITLE_ID}" -eq 16 ] || { echo "::error::title_id must be 16 hex"; exit 1; }
+          test -f win/download_prepared.py && test -f win/stage_extracted.py || { echo "::error::win/download_prepared.py + win/stage_extracted.py required on this branch"; exit 1; }
+      - name: Download kept prepared archive artifact
+        if: inputs.reuse_prepared_run_id != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: prepared-archive-${{ inputs.title_id }}
+          path: ${{ runner.temp }}/prepared-cache
+          run-id: ${{ inputs.reuse_prepared_run_id }}
+          github-token: ${{ github.token }}
+      - name: Download and stage prepared game build
+        env:
+          PREPARED_URL: ${{ inputs.prepared_build_url }}
+          PREPARED_ARCHIVE_PASSWORD: ${{ inputs.prepared_archive_password || secrets.PREPARED_ARCHIVE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          DOWNLOAD_DIR="$RUNNER_TEMP/prepared"; STAGE_DIR="$DOWNLOAD_DIR/stage"
+          mkdir -p "$DOWNLOAD_DIR" "$STAGE_DIR"
+          ARCHIVE="$DOWNLOAD_DIR/prepared-archive"
+          CACHED_ARCHIVE="$RUNNER_TEMP/prepared-cache/prepared-archive"
+          CACHED_KIND_FILE="$RUNNER_TEMP/prepared-cache/prepared-archive.kind"
+          if [ -f "$CACHED_ARCHIVE" ] && [ -f "$CACHED_KIND_FILE" ]; then
+            ln "$CACHED_ARCHIVE" "$ARCHIVE" 2>/dev/null || cp "$CACHED_ARCHIVE" "$ARCHIVE"
+            KIND=$(tr -d '[:space:]' < "$CACHED_KIND_FILE")
+            echo "PREPARED_ARCHIVE_KIND=$KIND" >> "$GITHUB_ENV"
+          else
+            "$PYTHON_BIN" win/download_prepared.py --out "$ARCHIVE" --github-env "$GITHUB_ENV"
+            KIND=$(grep '^PREPARED_ARCHIVE_KIND=' "$GITHUB_ENV" | tail -n 1 | cut -d= -f2)
+          fi
+          case "$KIND" in
+            tar.zst) zstd -t "$ARCHIVE"; zstd -d -c "$ARCHIVE" | tar -xf - -C "$STAGE_DIR" ;;
+            tar) tar -xf "$ARCHIVE" -C "$STAGE_DIR" ;;
+            tar.gz) tar -xzf "$ARCHIVE" -C "$STAGE_DIR" ;;
+            zip|7z)
+              PW_ARG=()
+              if [ -n "${PREPARED_ARCHIVE_PASSWORD:-}" ]; then echo "::add-mask::$PREPARED_ARCHIVE_PASSWORD"; PW_ARG=("-p$PREPARED_ARCHIVE_PASSWORD"); fi
+              7z x "$ARCHIVE" "-o$STAGE_DIR" -y ${PW_ARG[@]+"${PW_ARG[@]}"} ;;
+            *) echo "::error::Unsupported prepared archive kind: $KIND"; exit 1 ;;
+          esac
+          rm -f "$ARCHIVE"
+          MARKER=""
+          PROFILE="$GITHUB_WORKSPACE/dm/games/$TITLE_ID/game.tsv"
+          if [ -f "$PROFILE" ]; then MARKER=$(awk -F '\t' '$1 == "romfs_marker" { print $2; exit }' "$PROFILE"); fi
+          "$PYTHON_BIN" win/stage_extracted.py --stage "$STAGE_DIR" --title-id "$TITLE_ID" --package-version "$PACKAGE_VERSION" --marker "$MARKER" --github-env "$GITHUB_ENV"
+          echo "STAGE_DIR=$STAGE_DIR" >> "$GITHUB_ENV"
+          df -h "$RUNNER_TEMP"
+      - name: Restore compiled shader cache
+        uses: actions/cache/restore@v4
+        with:
+          enableCrossOsArchive: true
+          path: |
+            ${{ runner.temp }}/prepared/stage/*_build/shader/cache
+            ${{ runner.temp }}/prepared/stage/*_build/shader/ios
+          key: shader-macOS-${{ inputs.title_id }}-${{ inputs.package_version }}-${{ hashFiles('dm/gfx/tools/dmsh_*.py', 'dm/gfx/tools/dmsh_chain.lock', 'dm/gfx/tools/own_compilers.py', 'dm/gfx/tools/shader_split.py', 'dm/gfx/tools/tool_lock.py', 'dm/gfx/tools/dmsh_xlate/Program.cs', 'dm/ios/tools/ios_metal.py', 'dm/gfx/nvn/dmsh_chain.h', 'win/merge_shader_shards.py') }}
+          restore-keys: |
+            shader-macOS-${{ inputs.title_id }}-${{ inputs.package_version }}-
+            shader-Windows-${{ inputs.title_id }}-${{ inputs.package_version }}-
+            shader-Linux-${{ inputs.title_id }}-${{ inputs.package_version }}-
+      - name: Download shader shards
+        uses: actions/download-artifact@v4
+        with:
+          pattern: shader-shard-macOS-*
+          path: ${{ runner.temp }}/shard-artifacts
+          run-id: ${{ inputs.reuse_shard_run_id || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: Merge shader shards
+        run: |
+          set -euo pipefail
+          test -f win/merge_shader_shards.py || { echo "::error::win/merge_shader_shards.py missing on this branch"; exit 1; }
+          "$PYTHON_BIN" win/merge_shader_shards.py "$GAME_BUILD/shader" "$RUNNER_TEMP"/shard-artifacts/*/
+      - name: Write prod.keys and A14-A16 settings
+        env:
+          PROD_KEYS_CONTENT: ${{ secrets.PROD_KEYS }}
+          BC_MODE: ${{ inputs.bc_mode }}
+        run: |
+          set -euo pipefail
+          if [ "${EXTRACTED:-0}" = "1" ] || [ "${NEEDS_KEYS:-1}" = "0" ]; then
+            echo "Layout ${LAYOUT:-}: prod.keys not needed."
+          else
+            test -n "$PROD_KEYS_CONTENT" || { echo "::error::Package layout needs PROD_KEYS secret"; exit 1; }
+            printf '%s' "$PROD_KEYS_CONTENT" > "$RUNNER_TEMP/prod.keys"; chmod 600 "$RUNNER_TEMP/prod.keys"
+            echo "PROD_KEYS_PATH=$RUNNER_TEMP/prod.keys" >> "$GITHUB_ENV"
+          fi
+          if [ "$BC_MODE" = "astc" ]; then
+            printf '%s\n' 'DM_NO_BC_ASTC=all' 'DM_NVN_BC_ALIAS=1' 'DM_GL_BC_FALLBACK=auto' > "$RUNNER_TEMP/universal-env.txt"
+          else
+            printf '%s\n' 'DM_NO_BC_ASTC=0' 'DM_NO_BC_CPU=bc1-3' 'DM_NVN_BC_ALIAS=1' 'DM_GL_BC_FALLBACK=auto' > "$RUNNER_TEMP/universal-env.txt"
+          fi
+      - name: Build iPhone IPA (RomFS separate, not uploaded here)
+        id: build
+        continue-on-error: true
+        env:
+          DM_DELETE_PACKAGES_BEFORE_IPA: "1"
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/output"
+          IPA="$RUNNER_TEMP/output/${OUTPUT_NAME}.ipa"
+          if [ "${EXTRACTED:-0}" = "1" ]; then
+            "$PYTHON_BIN" scripts/build_ipa_from_nsp.py "$GAME_BUILD" --existing-build --title-id "$TITLE_ID" --package "$PACKAGE_VERSION" --platform ios --gpu none --allow-other-metal --romfs separate --keep-extracted --env-file "$RUNNER_TEMP/universal-env.txt"  --out "$IPA" --progress lines
+          else
+            KEYS_ARG=(); if [ -n "${PROD_KEYS_PATH:-}" ]; then KEYS_ARG=(-k "$PROD_KEYS_PATH"); fi
+            "$PYTHON_BIN" scripts/build_ipa_from_nsp.py "$GAME_INPUT" ${KEYS_ARG[@]+"${KEYS_ARG[@]}"} --title-id "$TITLE_ID" --package "$PACKAGE_VERSION" --platform ios --build-root "$STAGE_DIR" --gpu none --allow-other-metal --romfs separate --keep-extracted --env-file "$RUNNER_TEMP/universal-env.txt"  --out "$IPA" --progress lines
+          fi
+      - name: Verify IPA and RomFS identity
+        id: ipa
+        if: always()
+        run: |
+          set -euo pipefail
+          IPA="$RUNNER_TEMP/output/${OUTPUT_NAME}.ipa"
+          if [ ! -s "$IPA" ]; then echo "::error::IPA not found"; exit 1; fi
+          unzip -t "$IPA" | tail -3
+          stat -f 'IPA bytes: %z' "$IPA"
+          IMG=$(find "$RUNNER_TEMP/prepared/stage" -path '*/extract/v*/RomFS.img' -type f | sort | tail -1)
+          if [ -n "$IMG" ]; then "$PYTHON_BIN" -I dm/tools/romfs_image.py --identity "$IMG" || true; stat -f 'RomFS.img bytes (Linux run uploads it): %z' "$IMG"; fi
+      - name: Upload IPA
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          overwrite: true
+          name: ${{ inputs.output_name }}-macOS-IPA
+          path: ${{ runner.temp }}/output/${{ inputs.output_name }}.ipa
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 7
+      - name: Save compiled shader cache
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          enableCrossOsArchive: true
+          path: |
+            ${{ runner.temp }}/prepared/stage/*_build/shader/cache
+            ${{ runner.temp }}/prepared/stage/*_build/shader/ios
+          key: shader-macOS-${{ inputs.title_id }}-${{ inputs.package_version }}-${{ hashFiles('dm/gfx/tools/dmsh_*.py', 'dm/gfx/tools/dmsh_chain.lock', 'dm/gfx/tools/own_compilers.py', 'dm/gfx/tools/shader_split.py', 'dm/gfx/tools/tool_lock.py', 'dm/gfx/tools/dmsh_xlate/Program.cs', 'dm/ios/tools/ios_metal.py', 'dm/gfx/nvn/dmsh_chain.h', 'win/merge_shader_shards.py') }}-${{ github.run_id }}
+      - name: Upload diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.output_name }}-macOS-diagnostics-final
+          path: |
+            ${{ runner.temp }}/prepared/stage/*_build/logs/*.log
+            ${{ runner.temp }}/prepared/stage/*_build/logs/*.txt
+          if-no-files-found: ignore
+          compression-level: 6
+          retention-days: 7
+      - name: Report incomplete outputs after uploads
+        if: always() && (steps.build.outcome != 'success' || steps.ipa.outcome != 'success')
+        run: |
+          echo "::error::macOS split IPA build/verify incomplete; IPA/diagnostics/shards uploaded if present. Rerun final only via reuse_shard_run_id=${{ github.run_id }}."
+          exit 1
+      - name: Clean temporary inputs
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/prepared" "$RUNNER_TEMP/universal-venv" "$RUNNER_TEMP/prod.keys"
