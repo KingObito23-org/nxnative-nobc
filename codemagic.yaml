@@ -101,9 +101,9 @@ workflows:
           set -euo pipefail
           mkdir -p "$CM_TMP/output"; IPA="$CM_TMP/output/${OUTPUT_NAME}.ipa"
           if [ "${EXTRACTED:-0}" = "1" ]; then
-            "$PYTHON_BIN" scripts/build_ipa_from_nsp.py "$GAME_BUILD" --existing-build --title-id "$TITLE_ID" --package "$PACKAGE_VERSION" --platform ios --gpu none --allow-other-metal --romfs separate --exefs-patches dm/games/0100EC800800C000/exefs_patches/Naruto-Trilogy-60FPS --keep-extracted --env-file "$CM_TMP/universal-env.txt" --out "$IPA" --progress lines
+            "$PYTHON_BIN" scripts/build_ipa_from_nsp.py "$GAME_BUILD" --existing-build --title-id "$TITLE_ID" --package "$PACKAGE_VERSION" --platform ios --gpu none --allow-other-metal --romfs separate --keep-extracted --env-file "$CM_TMP/universal-env.txt" --out "$IPA" --progress lines
           else
-            "$PYTHON_BIN" scripts/build_ipa_from_nsp.py "$GAME_INPUT" --title-id "$TITLE_ID" --package "$PACKAGE_VERSION" --platform ios --build-root "$STAGE_DIR" --gpu none --allow-other-metal --romfs separate --exefs-patches dm/games/0100EC800800C000/exefs_patches/Naruto-Trilogy-60FPS --keep-extracted --env-file "$CM_TMP/universal-env.txt" --out "$IPA" --progress lines
+            "$PYTHON_BIN" scripts/build_ipa_from_nsp.py "$GAME_INPUT" --title-id "$TITLE_ID" --package "$PACKAGE_VERSION" --platform ios --build-root "$STAGE_DIR" --gpu none --allow-other-metal --romfs separate --keep-extracted --env-file "$CM_TMP/universal-env.txt" --out "$IPA" --progress lines
           fi
       - name: Verify IPA and RomFS identity
         script: |
