@@ -159,7 +159,7 @@ jobs:
             --title-id "$TITLE_ID" \
             --version "$PACKAGE_VERSION" \
             --output-name "$OUTPUT_NAME" \
-            --out out 2>&1 | tee artifacts/diagnostics/build.log
+            --exefs-patches dm/games/0100EC800800C000/exefs_patches/Naruto-Trilogy-60FPS --out out 2>&1 | tee artifacts/diagnostics/build.log
           echo "--- out/ ---"
           ls -lh out || true
           df -h . || true
