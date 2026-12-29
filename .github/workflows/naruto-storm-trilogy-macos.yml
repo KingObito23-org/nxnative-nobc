@@ -1,8 +1,7 @@
 name: Naruto Storm Trilogy macOS (macos-latest)
 
 # Manual-only build for Naruto Shippuden: Ultimate Ninja Storm Trilogy.
-# The archive URL is embedded for this private-repository workflow.
-# Keep the repository private: the URL contains a temporary access token.
+# Store the prepared archive URL in the PREPARED_URL_TRILOGY Actions secret.
 on:
   workflow_dispatch:
     inputs:
@@ -41,7 +40,6 @@ jobs:
       DM_PRESENT_DRAIN: "1"
       DM_PRESENT_LATCH: "1"
       DM_FPS_TARGET: "60"
-    
       DM_UPSCALER: metalfx
       DM_DELETE_PACKAGES_BEFORE_IPA: "1"
       # Split deliverables: IPA without RomFS + separate RomFS image,
@@ -56,8 +54,15 @@ jobs:
 
       - name: Mask and validate prepared archive source
         shell: bash
+        env:
+          PREPARED_URL: ${{ secrets.PREPARED_URL_TRILOGY }}
         run: |
           set -euo pipefail
+          if [ -z "${PREPARED_URL:-}" ]; then
+            echo "::error::Missing PREPARED_URL_TRILOGY repository Actions secret."
+            exit 1
+          fi
+          echo "::add-mask::$PREPARED_URL"
           if [ -n "${PREPARED_PASSWORD:-}" ]; then echo "::add-mask::$PREPARED_PASSWORD"; fi
           echo "Title: $TITLE_ID  Version: $PACKAGE_VERSION  Runner: $RUNNER_OS/$RUNNER_ARCH"
           sw_vers || true
@@ -92,14 +97,19 @@ jobs:
           AVAIL_KB=$(df -Pk . | tail -1 | tr -s ' ' | cut -d' ' -f4)
           echo "free_kb=$AVAIL_KB" | tee -a artifacts/diagnostics/disk-after-cleanup.txt
           if [ "${AVAIL_KB:-0}" -lt 52428800 ]; then echo "::warning::Under 50 GiB free before downloading/extracting the ~17 GB game; archive + extracted + IPA/img may not fit"; fi
+
       - name: Download prepared archive
         shell: bash
         env:
-          PREPARED_URL: "https://s200.fileq.net/d/ro5uvurd4mnkg4kaqjezc7omk77rghska3euyzryzi4uvu2ql22cx6rdqwn4ho35ecmjxvxz/Naruto_Shippuden_Ultimate_Ninja_Storm_Trilogy_%5B0100EC800800C000%5D_%5Bv0%5D(axekin.com).rar?fp=NzdlYWZlNzM2OGJlYzk2YjIwMzA4ODZjZDNiYWZmNTM="
+          PREPARED_URL: ${{ secrets.PREPARED_URL_TRILOGY }}
         run: |
           set -euo pipefail
-          mkdir -p prepared out artifacts/diagnostics
+          if [ -z "${PREPARED_URL:-}" ]; then
+            echo "::error::Missing PREPARED_URL_TRILOGY repository Actions secret."
+            exit 1
+          fi
           echo "::add-mask::$PREPARED_URL"
+          mkdir -p prepared out artifacts/diagnostics
           curl -fL --retry 5 --retry-delay 5 --silent --show-error -o prepared.archive "$PREPARED_URL"
           ls -lh prepared.archive
           # 7z validates ZIP and RAR archives without assuming a file extension.
@@ -149,6 +159,7 @@ jobs:
           set -u
           mkdir -p artifacts/diagnostics
           { df -h . /; du -sh input prepared out artifacts/diagnostics 2>/dev/null || true; } | tee artifacts/diagnostics/disk-after-stage-before-build.txt
+
       - name: Build split IPA + RomFS img
         shell: bash
         run: |
@@ -195,6 +206,7 @@ jobs:
           mkdir -p artifacts/diagnostics
           if ls out/*.ipa* >/dev/null 2>&1 && ls out/*.img* >/dev/null 2>&1; then echo "IPA and img outputs present; deleting extracted/input and prepared trees before artifact upload"; rm -rf input prepared; else echo "::warning::IPA/img outputs not both present; keeping input/prepared for diagnostics"; fi
           { df -h . /; du -sh out artifacts/diagnostics 2>/dev/null || true; ls -lh out 2>/dev/null || true; } | tee artifacts/diagnostics/disk-after-extracted-cleanup.txt
+
       - name: Upload split IPA parts
         if: always()
         uses: actions/upload-artifact@v4
@@ -234,10 +246,10 @@ jobs:
         run: |
           {
             echo "## Naruto Storm Trilogy (macos-latest)"
-            echo "- Title: \`$TITLE_ID\`  Version: \`$PACKAGE_VERSION\`"
+            echo "- Title: `$TITLE_ID`  Version: `$PACKAGE_VERSION`"
             echo "- BC: exact A14-A16 (DM_NO_BC_CPU=$DM_NO_BC_CPU, DM_NO_BC_ASTC=$DM_NO_BC_ASTC)"
             echo "- Present: drain=$DM_PRESENT_DRAIN latch=$DM_PRESENT_LATCH"
             echo "- Artifacts: split IPA, split RomFS img, diagnostics (always)"
-            echo "- Reassemble split parts in order, e.g. \`cat *.ipa.part* > game.ipa\`"
+            echo "- Reassemble split parts in order, e.g. `cat *.ipa.part* > game.ipa`"
             ls -lh out 2>/dev/null || echo "(no out/ produced)"
           } >> "$GITHUB_STEP_SUMMARY"
