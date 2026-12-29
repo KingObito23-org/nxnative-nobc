@@ -34,7 +34,7 @@ optimisation, never a requirement. The URL and cookies are handed
 to aria2c/curl on stdin (input file / config), never argv, and
 their output is redacted before it reaches the log.
 Env: PREPARED_PARALLEL_DOWNLOAD=0 disables it,
-PREPARED_DOWNLOAD_CONNECTIONS=<n> (default 8, max 16),
+PREPARED_DOWNLOAD_CONNECTIONS=<n> (default 16, max 32),
 PREPARED_DOWNLOAD_TOOL=auto|aria2|curl|single forces a tool.
 
 Writes PREPARED_ARCHIVE (path) and PREPARED_ARCHIVE_KIND
@@ -175,10 +175,10 @@ def _open(opener, url, headers=None):
 
 def _connections():
     try:
-        n = int(os.environ.get("PREPARED_DOWNLOAD_CONNECTIONS", "8"))
+        n = int(os.environ.get("PREPARED_DOWNLOAD_CONNECTIONS", "16"))
     except ValueError:
-        n = 8
-    return max(1, min(16, n))
+        n = 16
+    return max(1, min(32, n))
 
 
 def _redact(text, secrets):
@@ -247,11 +247,11 @@ def _download_aria2(url, dest, total, kind, cookie_header, connections):
     lines.append(f" out={dest.name}")
     cmd = [aria2c, "--input-file=-",
            f"--max-connection-per-server={connections}",
-           f"--split={connections}",
-           "--min-split-size=16M",
+           f"--split={connections * 8}", "--piece-length=1M",
+           "--min-split-size=1M", "--stream-piece-selector=geom",
            "--continue=true",
            "--file-allocation=none",
-           "--max-tries=5", "--retry-wait=3",
+           "--max-tries=10", "--retry-wait=5",
            "--timeout=60", "--connect-timeout=30",
            "--summary-interval=30", "--show-console-readout=false",
            "--download-result=hide",

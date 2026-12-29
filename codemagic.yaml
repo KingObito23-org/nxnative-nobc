@@ -143,6 +143,9 @@ workflows:
         DM_PRESENT_UPSCALE: "off"
         DM_FPS_TARGET: "60"
         DM_FPS_HOLD: "off"
+        PREPARED_PARALLEL_DOWNLOAD: "1"
+        PREPARED_DOWNLOAD_CONNECTIONS: "16"
+        PREPARED_DOWNLOAD_TOOL: "auto"
         CM_CLONE_DEPTH: "1"
         DM_DELETE_PACKAGES_BEFORE_IPA: "1"
     scripts:
