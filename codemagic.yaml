@@ -116,3 +116,150 @@ workflows:
     artifacts:
       - .cm-tmp/output/*.ipa
       - .cm-tmp/diagnostics/*
+
+  universal-ipa-macos:
+    name: Naruto Storm Trilogy universal IPA (macOS)
+    instance_type: mac_mini_m2
+    max_build_duration: 120
+    environment:
+      groups:
+        - default
+      vars:
+        TITLE_ID: "0100EC800800C000"
+        PACKAGE_VERSION: "v0"
+        OUTPUT_NAME: "Naruto-Storm-Trilogy"
+        DMSH_TARGETS: "ios"
+        J: "3"
+        PYTHONUNBUFFERED: "1"
+        BC_MODE: "exact"
+        DM_NO_BC_ASTC: "0"
+        DM_NO_BC_CPU: "bc1-3"
+        DM_GL_BC_FALLBACK: "auto"
+        DM_NVN_BC_ALIAS: "1"
+        DM_NVN_SB_FITS: "0"
+        DM_PRESENT_DRAIN: "1"
+        DM_PRESENT_LATCH: "1"
+        DM_UPSCALER: "game"
+        DM_PRESENT_UPSCALE: "off"
+        DM_FPS_TARGET: "0"
+        DM_FPS_HOLD: "off"
+        CM_CLONE_DEPTH: "1"
+        DM_DELETE_PACKAGES_BEFORE_IPA: "1"
+    scripts:
+      - name: Check disk, Xcode, secrets and build path
+        script: |
+          set -euo pipefail
+          export CM_TMP="${CM_BUILD_DIR:-$PWD}/.cm-tmp"
+          mkdir -p "$CM_TMP/output" "$CM_TMP/diagnostics"
+          echo "CM_TMP=$CM_TMP" >> "$CM_ENV"
+          df -h "$CM_TMP" / | tee "$CM_TMP/diagnostics/disk-before.txt"
+          xcodebuild -version | tee "$CM_TMP/diagnostics/xcode.txt"
+          xcrun --sdk iphoneos --show-sdk-version
+          xcrun -sdk iphoneos metal --version >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
+          test -n "${PREPARED_URL_TRILOGY:-}" || { echo "PREPARED_URL_TRILOGY secret missing in Codemagic default group"; exit 1; }
+          test -n "${PREPARED_ARCHIVE_PASSWORD:-}" || { echo "PREPARED_ARCHIVE_PASSWORD secret missing in Codemagic default group"; exit 1; }
+          for f in scripts/build_ipa_from_nsp.py dm/tools/romfs_image.py win/download_prepared.py win/stage_extracted.py; do test -f "$f" || { echo "missing $f"; exit 1; }; done
+          echo "title=$TITLE_ID version=$PACKAGE_VERSION output=$OUTPUT_NAME bc=$BC_MODE exact RGBA8 A14-A16" | tee "$CM_TMP/diagnostics/identity-requested.txt"
+      - name: Install dependencies
+        script: |
+          set -euo pipefail
+          for f in python@3.12 xcodegen zstd glslang; do brew list --versions "$f" >/dev/null 2>&1 || brew install "$f"; done
+          if ! command -v 7z >/dev/null 2>&1; then brew install sevenzip; fi
+          BASE_PY="$(brew --prefix python@3.12)/bin/python3.12"
+          "$BASE_PY" -m venv "$CM_TMP/universal-venv"
+          PY="$CM_TMP/universal-venv/bin/python"
+          "$PY" -m pip install --no-cache-dir --upgrade pip
+          "$PY" -m pip install --no-cache-dir lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd; python_version < '3.14'"
+          echo "PYTHON_BIN=$PY" >> "$CM_ENV"
+      - name: Download prepared archive from Codemagic secret
+        script: |
+          set -euo pipefail
+          mkdir -p "$CM_TMP/prepared"
+          : > "$CM_TMP/prepared.env"
+          "$PYTHON_BIN" win/download_prepared.py --url-env PREPARED_URL_TRILOGY --out "$CM_TMP/prepared/prepared-archive" --github-env "$CM_TMP/prepared.env"
+          cat "$CM_TMP/prepared.env" >> "$CM_ENV"
+          set -a; . "$CM_TMP/prepared.env"; set +a
+          test -s "$PREPARED_ARCHIVE" && test -n "$PREPARED_ARCHIVE_KIND"
+          ls -lh "$PREPARED_ARCHIVE" | tee "$CM_TMP/diagnostics/prepared-archive.txt"
+          df -h "$CM_TMP"
+      - name: Extract and stage base, update and DLC
+        script: |
+          set -euo pipefail
+          DOWNLOAD_DIR="$CM_TMP/prepared"; STAGE_DIR="$DOWNLOAD_DIR/stage"
+          mkdir -p "$DOWNLOAD_DIR" "$STAGE_DIR"
+          ARCHIVE="$PREPARED_ARCHIVE"; KIND="$PREPARED_ARCHIVE_KIND"
+          test -f "$ARCHIVE" || { echo "prepared archive missing"; exit 1; }
+          case "$KIND" in
+            tar.zst) zstd -t "$ARCHIVE"; zstd -d -c "$ARCHIVE" | tar -xf - -C "$STAGE_DIR" ;;
+            tar) tar -xf "$ARCHIVE" -C "$STAGE_DIR" ;;
+            tar.gz|tgz) tar -xzf "$ARCHIVE" -C "$STAGE_DIR" ;;
+            zip|7z) 7z x "$ARCHIVE" "-o$STAGE_DIR" -y "-p$PREPARED_ARCHIVE_PASSWORD" ;;
+            *) echo "Unsupported kind: $KIND"; exit 1 ;;
+          esac
+          rm -f "$ARCHIVE"
+          MARKER=""; PROFILE="${CM_BUILD_DIR:-$PWD}/dm/games/$TITLE_ID/game.tsv"
+          if [ -f "$PROFILE" ]; then MARKER=$(awk -F '\t' '$1 == "romfs_marker" { print $2; exit }' "$PROFILE"); fi
+          : > "$CM_TMP/stage.env"
+          "$PYTHON_BIN" win/stage_extracted.py --stage "$STAGE_DIR" --title-id "$TITLE_ID" --package-version "$PACKAGE_VERSION" --marker "$MARKER" --github-env "$CM_TMP/stage.env"
+          cat "$CM_TMP/stage.env" >> "$CM_ENV"
+          echo "STAGE_DIR=$STAGE_DIR" >> "$CM_ENV"
+          { cat "$CM_TMP/stage.env"; find "$STAGE_DIR" -maxdepth 3 -mindepth 1 | sed "s|$STAGE_DIR|stage|" | head -n 200; } | tee "$CM_TMP/diagnostics/staged-layout.txt"
+          df -h "$CM_TMP"
+      - name: Provide prod.keys only if staging requires it
+        script: |
+          set -euo pipefail
+          if [ "${NEEDS_KEYS:-0}" = "1" ]; then
+            test -n "${PROD_KEYS:-}" || { echo "staged packages need prod.keys: set PROD_KEYS secret in Codemagic default group"; exit 1; }
+            printf '%s' "$PROD_KEYS" > "$CM_TMP/prod.keys"
+            echo "KEYS_FILE=$CM_TMP/prod.keys" >> "$CM_ENV"
+          else
+            echo "KEYS_FILE=" >> "$CM_ENV"
+          fi
+      - name: Write BC exact and present settings (no MetalFX, SB_FITS or FPS lock)
+        script: |
+          set -euo pipefail
+          printf '%s\n' 'DM_NO_BC_ASTC=0' 'DM_NO_BC_CPU=bc1-3' 'DM_PRESENT_DRAIN=1' 'DM_PRESENT_LATCH=1' 'DM_NVN_BC_ALIAS=1' 'DM_NVN_SB_FITS=0' 'DM_GL_BC_FALLBACK=auto' 'DM_UPSCALER=game' 'DM_PRESENT_UPSCALE=off' 'DM_FPS_TARGET=0' 'DM_FPS_HOLD=off' > "$CM_TMP/universal-env.txt"
+          ! grep -qi 'metalfx' "$CM_TMP/universal-env.txt"
+          cp "$CM_TMP/universal-env.txt" "$CM_TMP/diagnostics/universal-env.txt"
+          cat "$CM_TMP/universal-env.txt"
+      - name: Build split IPA and RomFS image
+        script: |
+          set -euo pipefail
+          mkdir -p "$CM_TMP/output"; IPA="$CM_TMP/output/${OUTPUT_NAME}.ipa"
+          set --
+          if [ -n "${KEYS_FILE:-}" ]; then set -- -k "$KEYS_FILE"; fi
+          if [ "${EXTRACTED:-0}" = "1" ]; then
+            "$PYTHON_BIN" scripts/build_ipa_from_nsp.py "$GAME_BUILD" --existing-build --title-id "$TITLE_ID" --package "$PACKAGE_VERSION" --platform ios --gpu none --allow-other-metal --romfs separate --keep-extracted --env-file "$CM_TMP/universal-env.txt" --out "$IPA" --progress lines "$@" 2>&1 | tee "$CM_TMP/diagnostics/build.log"
+          else
+            "$PYTHON_BIN" scripts/build_ipa_from_nsp.py "$GAME_INPUT" --title-id "$TITLE_ID" --package "$PACKAGE_VERSION" --platform ios --build-root "$STAGE_DIR" --gpu none --allow-other-metal --romfs separate --keep-extracted --env-file "$CM_TMP/universal-env.txt" --out "$IPA" --progress lines "$@" 2>&1 | tee "$CM_TMP/diagnostics/build.log"
+          fi
+          ls -lhR "$CM_TMP/output" | tee "$CM_TMP/diagnostics/output.txt"
+      - name: Verify IPA and RomFS identity
+        script: |
+          set -euo pipefail
+          IPA="$CM_TMP/output/${OUTPUT_NAME}.ipa"; test -s "$IPA" || { echo "IPA not found"; exit 1; }
+          unzip -t "$IPA" >/dev/null; unzip -l "$IPA" | tail -3; stat -f 'IPA bytes: %z' "$IPA"
+          IMG=$(find "$CM_TMP/prepared/stage" -path '*/extract/v*/RomFS.img' -type f | sort | tail -1)
+          test -n "$IMG" && test -s "$IMG" || { echo "RomFS.img not found under staged extract"; exit 1; }
+          "$PYTHON_BIN" -I dm/tools/romfs_image.py --identity "$IMG" | tee "$CM_TMP/diagnostics/romfs-identity.txt"
+          cp "$IMG" "$CM_TMP/output/RomFS.img"
+          IPA="$IPA" TITLE_ID="$TITLE_ID" "$PYTHON_BIN" - <<'PY' | tee "$CM_TMP/diagnostics/ipa-identity.txt"
+          import os, plistlib, zipfile
+          ipa, title = os.environ['IPA'], os.environ['TITLE_ID'].lower()
+          with zipfile.ZipFile(ipa) as z:
+              plists = [n for n in z.namelist() if n.startswith('Payload/') and n.endswith('.app/Info.plist')]
+              assert len(plists) == 1, plists
+              info = plistlib.loads(z.read(plists[0]))
+          bundle = str(info.get('CFBundleIdentifier', ''))
+          print(f"bundle_id={bundle}")
+          print(f"bundle_name={info.get('CFBundleName', '')}")
+          print(f"title_id={title}")
+          assert bundle.lower().endswith(title), bundle
+          PY
+          find "$CM_TMP/prepared/stage" -path '*_build/logs/*' \( -name '*.log' -o -name '*.txt' \) -exec cp -f {} "$CM_TMP/diagnostics/" \; 2>/dev/null || true
+          shasum -a 256 "$IPA" "$CM_TMP/output/RomFS.img" | tee "$CM_TMP/diagnostics/sha256.txt"
+          df -h "$CM_TMP" | tee "$CM_TMP/diagnostics/disk-after.txt"
+    artifacts:
+      - .cm-tmp/output/*.ipa
+      - .cm-tmp/output/*.img
+      - .cm-tmp/diagnostics/**
