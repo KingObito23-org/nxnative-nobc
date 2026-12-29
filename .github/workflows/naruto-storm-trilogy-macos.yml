@@ -40,6 +40,8 @@ jobs:
       # Present drain/latch:
       DM_PRESENT_DRAIN: "1"
       DM_PRESENT_LATCH: "1"
+      DM_FPS_TARGET: "60"
+    
       DM_UPSCALER: metalfx
       DM_DELETE_PACKAGES_BEFORE_IPA: "1"
       # Split deliverables: IPA without RomFS + separate RomFS image,
