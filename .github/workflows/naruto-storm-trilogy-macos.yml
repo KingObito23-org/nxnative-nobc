@@ -71,6 +71,25 @@ jobs:
           python3 --version
           xcrun --sdk iphoneos --show-sdk-path
 
+      - name: Free disk space for 17 GB game (caches, Xcode simulators, unused Xcode)
+        shell: bash
+        run: |
+          set -u
+          mkdir -p diagnostics
+          df -h . / | tee diagnostics/disk-before-cleanup.txt
+          xcrun simctl shutdown all >/dev/null 2>&1 || true
+          xcrun simctl delete unavailable >/dev/null 2>&1 || true
+          SELECTED_XCODE=$(xcode-select -p 2>/dev/null || true)
+          echo "selected_xcode=$SELECTED_XCODE" | tee -a diagnostics/disk-before-cleanup.txt
+          for APP in /Applications/Xcode*.app; do [ -d "$APP" ] || continue; case "$SELECTED_XCODE" in "$APP"/*) echo "keeping selected $APP" ;; *) echo "removing unused $APP"; sudo rm -rf "$APP" 2>/dev/null || true ;; esac; done
+          rm -rf "$HOME/Library/Developer/CoreSimulator/Devices" "$HOME/Library/Developer/CoreSimulator/Caches" "$HOME/Library/Developer/Xcode/DerivedData" "$HOME/Library/Caches/com.apple.dt.Xcode" "$HOME/Library/Caches/Homebrew" "$HOME/Library/Caches/pip" "$HOME/.cache/pip" 2>/dev/null || true
+          sudo rm -rf /Library/Developer/CoreSimulator/Profiles/Runtimes/* 2>/dev/null || true
+          brew cleanup --prune=all >/dev/null 2>&1 || true
+          BREW_CACHE=$(brew --cache 2>/dev/null || true); if [ -n "$BREW_CACHE" ] && [ "$BREW_CACHE" != "/" ]; then rm -rf "$BREW_CACHE" 2>/dev/null || true; fi
+          { df -h . /; du -sh . "$HOME/Library/Developer" /Applications/Xcode*.app 2>/dev/null || true; } | tee diagnostics/disk-after-cleanup.txt
+          AVAIL_KB=$(df -Pk . | tail -1 | tr -s ' ' | cut -d' ' -f4)
+          echo "free_kb=$AVAIL_KB" | tee -a diagnostics/disk-after-cleanup.txt
+          if [ "${AVAIL_KB:-0}" -lt 52428800 ]; then echo "::warning::Under 50 GiB free before downloading/extracting the ~17 GB game; archive + extracted + IPA/img may not fit"; fi
       - name: Download prepared archive
         shell: bash
         env:
