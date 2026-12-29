@@ -75,20 +75,20 @@ jobs:
         shell: bash
         run: |
           set -u
-          mkdir -p diagnostics
-          df -h . / | tee diagnostics/disk-before-cleanup.txt
+          mkdir -p artifacts/diagnostics
+          df -h . / | tee artifacts/diagnostics/disk-before-cleanup.txt
           xcrun simctl shutdown all >/dev/null 2>&1 || true
           xcrun simctl delete unavailable >/dev/null 2>&1 || true
           SELECTED_XCODE=$(xcode-select -p 2>/dev/null || true)
-          echo "selected_xcode=$SELECTED_XCODE" | tee -a diagnostics/disk-before-cleanup.txt
+          echo "selected_xcode=$SELECTED_XCODE" | tee -a artifacts/diagnostics/disk-before-cleanup.txt
           for APP in /Applications/Xcode*.app; do [ -d "$APP" ] || continue; case "$SELECTED_XCODE" in "$APP"/*) echo "keeping selected $APP" ;; *) echo "removing unused $APP"; sudo rm -rf "$APP" 2>/dev/null || true ;; esac; done
           rm -rf "$HOME/Library/Developer/CoreSimulator/Devices" "$HOME/Library/Developer/CoreSimulator/Caches" "$HOME/Library/Developer/Xcode/DerivedData" "$HOME/Library/Caches/com.apple.dt.Xcode" "$HOME/Library/Caches/Homebrew" "$HOME/Library/Caches/pip" "$HOME/.cache/pip" 2>/dev/null || true
           sudo rm -rf /Library/Developer/CoreSimulator/Profiles/Runtimes/* 2>/dev/null || true
           brew cleanup --prune=all >/dev/null 2>&1 || true
           BREW_CACHE=$(brew --cache 2>/dev/null || true); if [ -n "$BREW_CACHE" ] && [ "$BREW_CACHE" != "/" ]; then rm -rf "$BREW_CACHE" 2>/dev/null || true; fi
-          { df -h . /; du -sh . "$HOME/Library/Developer" /Applications/Xcode*.app 2>/dev/null || true; } | tee diagnostics/disk-after-cleanup.txt
+          { df -h . /; du -sh . "$HOME/Library/Developer" /Applications/Xcode*.app 2>/dev/null || true; } | tee artifacts/diagnostics/disk-after-cleanup.txt
           AVAIL_KB=$(df -Pk . | tail -1 | tr -s ' ' | cut -d' ' -f4)
-          echo "free_kb=$AVAIL_KB" | tee -a diagnostics/disk-after-cleanup.txt
+          echo "free_kb=$AVAIL_KB" | tee -a artifacts/diagnostics/disk-after-cleanup.txt
           if [ "${AVAIL_KB:-0}" -lt 52428800 ]; then echo "::warning::Under 50 GiB free before downloading/extracting the ~17 GB game; archive + extracted + IPA/img may not fit"; fi
       - name: Download prepared archive
         shell: bash
@@ -120,6 +120,7 @@ jobs:
           fi
           rm -f prepared.archive
           find prepared -maxdepth 4 -type d | head -100
+          mkdir -p artifacts/diagnostics; { df -h . /; du -sh prepared 2>/dev/null || true; ls -lh prepared.archive 2>/dev/null || echo "prepared.archive deleted after extract"; } | tee artifacts/diagnostics/disk-after-extract-archive-deleted.txt
 
       - name: Stage title 0100EC800800C000 v0
         shell: bash
@@ -132,13 +133,20 @@ jobs:
             exit 1
           fi
           echo "Found title dir: $TITLE_DIR"
-          mkdir -p "input/$TITLE_ID"
-          cp -R "$TITLE_DIR"/. "input/$TITLE_ID"/
+          # Move (not copy) the staged title so the ~17 GB tree is never duplicated.
+          mkdir -p input
+          mv "$TITLE_DIR" "input/$TITLE_ID"
           rm -rf prepared
           ls -la "input/$TITLE_ID"
           du -sh "input/$TITLE_ID" || true
           df -h . || true
 
+      - name: Disk diagnostics after stage / before build
+        shell: bash
+        run: |
+          set -u
+          mkdir -p artifacts/diagnostics
+          { df -h . /; du -sh input prepared out artifacts/diagnostics 2>/dev/null || true; } | tee artifacts/diagnostics/disk-after-stage-before-build.txt
       - name: Build split IPA + RomFS img
         shell: bash
         run: |
@@ -170,7 +178,7 @@ jobs:
             echo "--- DM_* / build env (no secrets) ---"
             env | grep -E '^(DM_|DMSH_|TITLE_ID|PACKAGE_VERSION|OUTPUT_NAME|J)=' | sort || true
             echo "--- disk ---"
-            df -h . 2>/dev/null || true
+            df -h . / 2>/dev/null || true; du -sh input prepared out artifacts/diagnostics 2>/dev/null || true
             echo "--- input ---"
             ls -la "input/$TITLE_ID" 2>/dev/null || echo "(no staged input)"
             echo "--- out ---"
@@ -178,11 +186,19 @@ jobs:
           } > artifacts/diagnostics/diagnostics.txt 2>&1 || true
           cat artifacts/diagnostics/diagnostics.txt || true
 
+      - name: Delete extracted/input after build (only if IPA and img outputs exist)
+        shell: bash
+        run: |
+          set -u
+          mkdir -p artifacts/diagnostics
+          if ls out/*.ipa* >/dev/null 2>&1 && ls out/*.img* >/dev/null 2>&1; then echo "IPA and img outputs present; deleting extracted/input and prepared trees before artifact upload"; rm -rf input prepared; else echo "::warning::IPA/img outputs not both present; keeping input/prepared for diagnostics"; fi
+          { df -h . /; du -sh out artifacts/diagnostics 2>/dev/null || true; ls -lh out 2>/dev/null || true; } | tee artifacts/diagnostics/disk-after-extracted-cleanup.txt
       - name: Upload split IPA parts
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: naruto-storm-trilogy-ipa-split
+          compression-level: 0
           path: |
             out/*.ipa
             out/*.ipa.*
@@ -194,6 +210,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: naruto-storm-trilogy-romfs-img-split
+          compression-level: 0
           path: |
             out/*.img
             out/*.img.*
