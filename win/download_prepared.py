@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Download a prepared game archive from a direct https link.
+"""Download a prepared game archive or bare .nsz from a direct https link.
 
 Used by the universal IPA workflow when prepared_build_url is given
 instead of a WavyKisuke/Ports release tag. The URL is read from an
@@ -10,8 +10,8 @@ may carry a download token, so it is masked with ::add-mask:: before
 anything else can echo it.
 
 Supported links:
-- any direct https URL serving one archive file
-  (.tar.zst / .tar / .tar.gz / .zip / .7z / .rar; the kind is sniffed from magic
+- any direct https URL serving one archive file or bare .nsz package
+  (.tar.zst/.tar/.tar.gz/.zip/.7z/.rar/.nsz; kind sniffed from magic
   bytes, so extension-less links work too)
 - Google Drive share links (drive.google.com/file/d/<id>/...,
   drive.google.com/open?id=<id>, .../uc?id=<id>): rewritten to the
@@ -22,7 +22,7 @@ Supported links:
 
 Parallel download: file hosts often throttle each connection, so a
 19 GiB archive can take most of a short runner session single-stream.
-For a non-Drive link this first probes with a 512-byte Range request
+For a non-Drive link this first probes with a 8 KiB Range request
 (which also sniffs the archive kind and learns the total size). If
 the host answers 206 with a total, the archive is fetched over
 several ranged connections: aria2c when installed, otherwise
@@ -38,7 +38,7 @@ PREPARED_DOWNLOAD_CONNECTIONS=<n> (default 8, max 16),
 PREPARED_DOWNLOAD_TOOL=auto|aria2|curl|single forces a tool.
 
 Writes PREPARED_ARCHIVE (path) and PREPARED_ARCHIVE_KIND
-(tar.zst|tar|tar.gz|zip|7z|rar) to --github-env, or stdout as KEY=VALUE.
+(tar.zst|tar|tar.gz|zip|7z|rar|nsz) to --github-env, or stdout as KEY=VALUE.
 Exit 0 on success, 1 on a download/validation error.
 """
 import argparse
@@ -144,7 +144,12 @@ def interstitial_url(html, base):
 
 
 def sniff_kind(head):
-    """Archive kind from magic bytes (head = first >=512 bytes)."""
+    """Prepared kind from magic bytes (head = first bytes, up to 8 KiB)."""
+    # Bare .nsz: a PFS0 container (like .nsp) whose entries are .ncz.
+    # The PFS0 string table sits in the head, so .ncz names sniff it;
+    # a plain .nsp (only .nca entries) is not accepted as .nsz.
+    if head[:4] == b"PFS0" and b".ncz" in head.lower():
+        return "nsz"
     if head[:4] == bytes((0x28, 0xB5, 0x2F, 0xFD)):
         return "tar.zst"
     if head[:6] == bytes((0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C)) or head.startswith((b"Rar!\x1a\x07\x00", b"Rar!\x1a\x07\x01\x00")):  # 7z or RAR/RAR5
@@ -217,7 +222,7 @@ def _verify_file(dest, total, kind):
               f"expected {total}")
         return False
     with open(dest, "rb") as fh:
-        if sniff_kind(fh.read(512)) != kind:
+        if sniff_kind(fh.read(8192)) != kind:
             print("[download] parallel result has wrong magic bytes")
             return False
     return True
@@ -441,7 +446,7 @@ def _download_curl(url, dest, total, kind, cookie_header, connections):
 
 
 def _probe_parallel(opener, target, jar):
-    """512-byte Range probe. Returns (final_url, total, kind,
+    """8 KiB Range probe. Returns (final_url, total, kind,
     cookie_header) when parallel ranged download looks usable,
     else None (caller falls back to single-stream, which reports
     any real error). Never raises for a host problem."""
@@ -461,7 +466,7 @@ def _probe_parallel(opener, target, jar):
     url = target
     for attempt in (1, 2, 3):
         try:
-            resp = _open(opener, url, {"Range": "bytes=0-511"})
+            resp = _open(opener, url, {"Range": "bytes=0-8191"})
         except Exception as exc:
             code = getattr(exc, "code", None)
             print("[download] range probe failed"
@@ -472,7 +477,7 @@ def _probe_parallel(opener, target, jar):
         with resp:
             status = getattr(resp, "status", None) or resp.getcode()
             ctype = (resp.headers.get("Content-Type") or "").lower()
-            head = resp.read(512)
+            head = resp.read(8192)
             kind = sniff_kind(head)
             if kind is None and ("text/html" in ctype
                                  or head.lstrip()[:1] == b"<"):
@@ -555,7 +560,7 @@ def _download_single(opener, target, dest, jar):
             print(f"[download] attempt {attempt}: {host} HTTP {status}, "
                   f"content-type={ctype or 'none'}, "
                   f"cookies={len(jar)}")
-            head = resp.read(512)
+            head = resp.read(8192)
             kind = sniff_kind(head)
             if kind is None and ("text/html" in ctype
                                  or head.lstrip()[:1] == b"<"):
@@ -584,10 +589,10 @@ def _download_single(opener, target, dest, jar):
             if kind is None:
                 raise DownloadError(
                     f"download from {host} is not a .tar.zst/.tar/.tar.gz/"
-                    f".zip/.7z archive (unrecognised magic bytes, "
+                    f".zip/.7z/.rar archive or bare .nsz (unrecognised magic, "
                     f"content-type={ctype or 'none'}). Split "
                     ".part-* archives are not supported over a link; "
-                    "upload one archive file.")
+                    "upload one archive or .nsz file.")
             total = len(head)
             next_mark = 512 << 20
             with open(dest, "wb") as out:
@@ -638,7 +643,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--url-env", default="PREPARED_URL",
                     help="environment variable holding the link")
-    ap.add_argument("--out", required=True, help="archive file to write")
+    ap.add_argument("--out", required=True, help="prepared file to write")
     ap.add_argument("--github-env", default="",
                     help="file to append PREPARED_ARCHIVE[_KIND] to")
     args = ap.parse_args(argv)
