@@ -90,16 +90,17 @@ jobs:
           set -euo pipefail
           mkdir -p prepared out artifacts/diagnostics
           if command -v aria2c >/dev/null 2>&1; then
-            aria2c -x 8 -s 8 --retry-wait=5 --max-tries=5 -o prepared.zip "$PREPARED_URL" || \
-              curl -L --retry 5 --retry-delay 5 -o prepared.zip "$PREPARED_URL"
+            aria2c -x 8 -s 8 --retry-wait=5 --max-tries=5 -o prepared.archive "$PREPARED_URL" || \
+              curl -fL --retry 5 --retry-delay 5 -o prepared.archive "$PREPARED_URL"
           else
-            curl -L --retry 5 --retry-delay 5 -o prepared.zip "$PREPARED_URL"
+            curl -fL --retry 5 --retry-delay 5 -o prepared.archive "$PREPARED_URL"
           fi
-          ls -lh prepared.zip
-          magic=$(head -c 2 prepared.zip)
-          if [ "$magic" != "PK" ]; then
-            echo "::error::Download is not a zip (magic=$magic); the URL may have expired or returned an HTML page."
-            head -c 500 prepared.zip || true
+          ls -lh prepared.archive
+          # 7z validates ZIP and RAR archives without assuming a file extension.
+          if ! 7z t ${PREPARED_PASSWORD:+-p"$PREPARED_PASSWORD"} prepared.archive; then
+            echo "::error::Downloaded file is not a valid supported archive, or the password is incorrect."
+            file prepared.archive || true
+            head -c 500 prepared.archive || true
             exit 1
           fi
 
@@ -108,11 +109,11 @@ jobs:
         run: |
           set -euo pipefail
           if [ -n "${PREPARED_PASSWORD:-}" ]; then
-            7z x -y "-p$PREPARED_PASSWORD" -oprepared prepared.zip
+            7z x -y "-p$PREPARED_PASSWORD" -oprepared prepared.archive
           else
-            7z x -y -oprepared prepared.zip
+            7z x -y -oprepared prepared.archive
           fi
-          rm -f prepared.zip
+          rm -f prepared.archive
           find prepared -maxdepth 4 -type d | head -100
 
       - name: Stage title 0100EC800800C000 v0
