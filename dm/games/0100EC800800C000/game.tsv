@@ -10,7 +10,7 @@ ipa	NarutoShippudenUltimateNinjaStormTrilogy.ipa
 app_category	public.app-category.games
 
 # ---- Versions ----
-build	v0 1.0.0
+build	v0	1.0.0
 package	v0
 shader_versions	v0
 
@@ -27,7 +27,7 @@ app_pool	0xCD500000
 sys_resource	0x2000000
 
 # ---- Shader split ----
-shader_groups	/data=data
+shader_groups	/data/=data
 shader_note	NARUTO SHIPPUDEN: Ultimate Ninja STORM Trilogy shaders
 
 # ---- Frame rate ----
