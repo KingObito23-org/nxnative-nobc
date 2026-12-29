@@ -16,7 +16,7 @@ shader_versions	v0
 
 # ---- Files ----
 modules	main sdk
-romfs_marker	data/sim/stage.cpk
+romfs_marker	data/system/nuccMaterial_nx.nsh
 zip_store	.cpk:.nsh:.metallib
 
 # ---- Memory ----
@@ -27,7 +27,7 @@ app_pool	0xCD500000
 sys_resource	0x2000000
 
 # ---- Shader split ----
-shader_groups	/data/=data
+shader_groups	/data_ns1/=datans1 /data/=data /data_ns3/=datans3 /data_ns2/=datans2
 shader_note	NARUTO SHIPPUDEN: Ultimate Ninja STORM Trilogy shaders
 
 # ---- Frame rate ----
