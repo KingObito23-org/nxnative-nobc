@@ -157,7 +157,7 @@ workflows:
           xcrun --sdk iphoneos --show-sdk-version
           xcrun -sdk iphoneos metal --version >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
           test -n "${PREPARED_URL_TRILOGY:-}" || { echo "PREPARED_URL_TRILOGY secret missing in Codemagic default group"; exit 1; }
-          test -n "${PREPARED_ARCHIVE_PASSWORD:-}" || { echo "PREPARED_ARCHIVE_PASSWORD secret missing in Codemagic default group"; exit 1; }
+          test -n "${PREPARED_ARCHIVE_PASSWORD:-}" || echo "PREPARED_ARCHIVE_PASSWORD secret not set (only needed for encrypted zip/7z/rar; bare .nsz needs none)"
           for f in scripts/build_ipa_from_nsp.py dm/tools/romfs_image.py win/download_prepared.py win/stage_extracted.py; do test -f "$f" || { echo "missing $f"; exit 1; }; done
           echo "title=$TITLE_ID version=$PACKAGE_VERSION output=$OUTPUT_NAME bc=$BC_MODE exact RGBA8 A14-A16" | tee "$CM_TMP/diagnostics/identity-requested.txt"
       - name: Install dependencies
@@ -186,7 +186,7 @@ workflows:
           AVAIL_KB=$(df -Pk "$CM_TMP" | tail -1 | tr -s ' ' | cut -d' ' -f4)
           echo "free_kb=$AVAIL_KB" | tee -a "$CM_TMP/diagnostics/disk-after-cleanup.txt"
           if [ "${AVAIL_KB:-0}" -lt 52428800 ]; then echo "WARNING: under 50 GiB free before downloading/extracting the ~17 GB game; archive + extracted + IPA/img may not fit"; fi
-      - name: Download prepared archive from Codemagic secret
+      - name: Download prepared archive or bare .nsz from Codemagic secret
         script: |
           set -euo pipefail
           mkdir -p "$CM_TMP/prepared"
@@ -197,7 +197,7 @@ workflows:
           test -s "$PREPARED_ARCHIVE" && test -n "$PREPARED_ARCHIVE_KIND"
           ls -lh "$PREPARED_ARCHIVE" | tee "$CM_TMP/diagnostics/prepared-archive.txt"
           df -h "$CM_TMP"
-      - name: Extract and stage base, update and DLC
+      - name: Extract or stage bare .nsz, then stage base, update and DLC
         script: |
           set -euo pipefail
           DOWNLOAD_DIR="$CM_TMP/prepared"; STAGE_DIR="$DOWNLOAD_DIR/stage"
@@ -210,6 +210,7 @@ workflows:
             tar) tar -xf "$ARCHIVE" -C "$STAGE_DIR" ;;
             tar.gz|tgz) tar -xzf "$ARCHIVE" -C "$STAGE_DIR" ;; rar) 7z x "$ARCHIVE" "-o$STAGE_DIR" -y "-p$PREPARED_ARCHIVE_PASSWORD" || { command -v unrar >/dev/null 2>&1 || brew install unrar || brew install rar; unrar x -y "-p$PREPARED_ARCHIVE_PASSWORD" "$ARCHIVE" "$STAGE_DIR/"; } ;;
             zip|7z) 7z x "$ARCHIVE" "-o$STAGE_DIR" -y "-p$PREPARED_ARCHIVE_PASSWORD" ;;
+            nsz) mv "$ARCHIVE" "$STAGE_DIR/prepared.nsz" ;;  # bare .nsz: stage as-is; packages layout sets NEEDS_KEYS=1 for prod.keys
             *) echo "Unsupported kind: $KIND"; exit 1 ;;
           esac
           rm -f "$ARCHIVE"
