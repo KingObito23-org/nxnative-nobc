@@ -1,20 +1,13 @@
 name: Naruto Storm Trilogy macOS (macos-latest)
 
 # Manual-only build for Naruto Shippuden: Ultimate Ninja Storm Trilogy.
-# The prepared archive URL/password are never hardcoded: supply them as
-# workflow_dispatch inputs, or leave the inputs blank to fall back to the
-# PREPARED_URL_TRILOGY / PREPARED_ARCHIVE_PASSWORD repository secrets.
-# Prefer the secrets: dispatch inputs are visible to anyone who can view runs.
+# The archive URL is embedded for this private-repository workflow.
+# Keep the repository private: the URL contains a temporary access token.
 on:
   workflow_dispatch:
     inputs:
-      prepared_url:
-        description: "Prepared archive URL (optional; blank = secret PREPARED_URL_TRILOGY)"
-        required: false
-        type: string
-        default: ""
       password:
-        description: "Archive password (optional; blank = secret PREPARED_ARCHIVE_PASSWORD)"
+        description: "Archive password (optional, if the archive is encrypted)"
         required: false
         type: string
         default: ""
@@ -55,8 +48,7 @@ jobs:
       DM_ROMFS_IMAGE: "1"
       DM_ROMFS_CHUNK_MB: "1900"
       DM_IPA_SPLIT_CHUNK_MB: "1900"
-      PREPARED_URL: ${{ inputs.prepared_url || secrets.PREPARED_URL_TRILOGY }}
-      PREPARED_PASSWORD: ${{ inputs.password || secrets.PREPARED_ARCHIVE_PASSWORD }}
+      PREPARED_PASSWORD: ${{ inputs.password }}
     steps:
       - uses: actions/checkout@v4
 
@@ -64,12 +56,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [ -n "${PREPARED_URL:-}" ]; then echo "::add-mask::$PREPARED_URL"; fi
           if [ -n "${PREPARED_PASSWORD:-}" ]; then echo "::add-mask::$PREPARED_PASSWORD"; fi
-          if [ -z "${PREPARED_URL:-}" ]; then
-            echo "::error::No prepared archive URL: pass the prepared_url input or set secret PREPARED_URL_TRILOGY."
-            exit 1
-          fi
           echo "Title: $TITLE_ID  Version: $PACKAGE_VERSION  Runner: $RUNNER_OS/$RUNNER_ARCH"
           sw_vers || true
           xcodebuild -version || true
@@ -86,15 +73,13 @@ jobs:
 
       - name: Download prepared archive
         shell: bash
+        env:
+          PREPARED_URL: "https://s200.fileq.net/d/ro5uvurd4mnkg4kaqjezc7omk77rghska3euyzryzi4uvu2ql22cx6rdqwn4ho35ecmjxvxz/Naruto_Shippuden_Ultimate_Ninja_Storm_Trilogy_%5B0100EC800800C000%5D_%5Bv0%5D(axekin.com).rar?fp=NzdlYWZlNzM2OGJlYzk2YjIwMzA4ODZjZDNiYWZmNTM="
         run: |
           set -euo pipefail
           mkdir -p prepared out artifacts/diagnostics
-          if command -v aria2c >/dev/null 2>&1; then
-            aria2c -x 8 -s 8 --retry-wait=5 --max-tries=5 -o prepared.archive "$PREPARED_URL" || \
-              curl -fL --retry 5 --retry-delay 5 -o prepared.archive "$PREPARED_URL"
-          else
-            curl -fL --retry 5 --retry-delay 5 -o prepared.archive "$PREPARED_URL"
-          fi
+          echo "::add-mask::$PREPARED_URL"
+          curl -fL --retry 5 --retry-delay 5 --silent --show-error -o prepared.archive "$PREPARED_URL"
           ls -lh prepared.archive
           # 7z validates ZIP and RAR archives without assuming a file extension.
           if ! 7z t ${PREPARED_PASSWORD:+-p"$PREPARED_PASSWORD"} prepared.archive; then
@@ -108,6 +93,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          trap 'rm -f prepared.archive' EXIT
           if [ -n "${PREPARED_PASSWORD:-}" ]; then
             7z x -y "-p$PREPARED_PASSWORD" -oprepared prepared.archive
           else
