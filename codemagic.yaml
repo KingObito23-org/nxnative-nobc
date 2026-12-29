@@ -171,6 +171,21 @@ workflows:
           "$PY" -m pip install --no-cache-dir --upgrade pip
           "$PY" -m pip install --no-cache-dir lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd; python_version < '3.14'"
           echo "PYTHON_BIN=$PY" >> "$CM_ENV"
+      - name: Free disk space for 17 GB game (caches and Xcode simulators)
+        script: |
+          set -u
+          mkdir -p "$CM_TMP/diagnostics"
+          df -h "$CM_TMP" / | tee "$CM_TMP/diagnostics/disk-before-cleanup.txt"
+          xcrun simctl shutdown all >/dev/null 2>&1 || true
+          xcrun simctl delete unavailable >/dev/null 2>&1 || true
+          rm -rf "$HOME/Library/Developer/CoreSimulator/Devices" "$HOME/Library/Developer/CoreSimulator/Caches" "$HOME/Library/Developer/Xcode/DerivedData" "$HOME/Library/Caches/com.apple.dt.Xcode" "$HOME/Library/Caches/Homebrew" "$HOME/Library/Caches/pip" 2>/dev/null || true
+          sudo -n rm -rf /Library/Developer/CoreSimulator/Profiles/Runtimes/* 2>/dev/null || true
+          brew cleanup --prune=all >/dev/null 2>&1 || true
+          BREW_CACHE=$(brew --cache 2>/dev/null || true); if [ -n "$BREW_CACHE" ] && [ "$BREW_CACHE" != "/" ]; then rm -rf "$BREW_CACHE" 2>/dev/null || true; fi
+          { df -h "$CM_TMP" /; du -sh "$CM_TMP" "$HOME/Library/Developer" 2>/dev/null || true; } | tee "$CM_TMP/diagnostics/disk-after-cleanup.txt"
+          AVAIL_KB=$(df -Pk "$CM_TMP" | tail -1 | tr -s ' ' | cut -d' ' -f4)
+          echo "free_kb=$AVAIL_KB" | tee -a "$CM_TMP/diagnostics/disk-after-cleanup.txt"
+          if [ "${AVAIL_KB:-0}" -lt 52428800 ]; then echo "WARNING: under 50 GiB free before downloading/extracting the ~17 GB game; archive + extracted + IPA/img may not fit"; fi
       - name: Download prepared archive from Codemagic secret
         script: |
           set -euo pipefail
@@ -189,6 +204,7 @@ workflows:
           mkdir -p "$DOWNLOAD_DIR" "$STAGE_DIR"
           ARCHIVE="$PREPARED_ARCHIVE"; KIND="$PREPARED_ARCHIVE_KIND"
           test -f "$ARCHIVE" || { echo "prepared archive missing"; exit 1; }
+          trap 'rm -f "$ARCHIVE"' EXIT
           case "$KIND" in
             tar.zst) zstd -t "$ARCHIVE"; zstd -d -c "$ARCHIVE" | tar -xf - -C "$STAGE_DIR" ;;
             tar) tar -xf "$ARCHIVE" -C "$STAGE_DIR" ;;
@@ -204,7 +220,7 @@ workflows:
           cat "$CM_TMP/stage.env" >> "$CM_ENV"
           echo "STAGE_DIR=$STAGE_DIR" >> "$CM_ENV"
           { cat "$CM_TMP/stage.env"; find "$STAGE_DIR" -maxdepth 3 -mindepth 1 | sed "s|$STAGE_DIR|stage|" | head -n 200; } | tee "$CM_TMP/diagnostics/staged-layout.txt"
-          df -h "$CM_TMP"
+          { df -h "$CM_TMP"; du -sh "$STAGE_DIR" 2>/dev/null || true; } | tee "$CM_TMP/diagnostics/disk-after-extract-stage.txt"
       - name: Provide prod.keys only if staging requires it
         script: |
           set -euo pipefail
@@ -222,6 +238,10 @@ workflows:
           ! grep -qi 'metalfx' "$CM_TMP/universal-env.txt"
           cp "$CM_TMP/universal-env.txt" "$CM_TMP/diagnostics/universal-env.txt"
           cat "$CM_TMP/universal-env.txt"
+      - name: Disk diagnostics before build
+        script: |
+          set -u
+          { df -h "$CM_TMP" /; du -sh "$CM_TMP/prepared" "$CM_TMP/output" 2>/dev/null || true; ls -lh "$CM_TMP/output" 2>/dev/null || true; } | tee "$CM_TMP/diagnostics/disk-before-build.txt"
       - name: Build split IPA and RomFS image
         script: |
           set -euo pipefail
@@ -242,7 +262,7 @@ workflows:
           IMG=$(find "$CM_TMP/prepared/stage" -path '*/extract/v*/RomFS.img' -type f | sort | tail -1)
           test -n "$IMG" && test -s "$IMG" || { echo "RomFS.img not found under staged extract"; exit 1; }
           "$PYTHON_BIN" -I dm/tools/romfs_image.py --identity "$IMG" | tee "$CM_TMP/diagnostics/romfs-identity.txt"
-          cp "$IMG" "$CM_TMP/output/RomFS.img"
+          mv "$IMG" "$CM_TMP/output/RomFS.img"
           IPA="$IPA" TITLE_ID="$TITLE_ID" "$PYTHON_BIN" - <<'PY' | tee "$CM_TMP/diagnostics/ipa-identity.txt"
           import os, plistlib, zipfile
           ipa, title = os.environ['IPA'], os.environ['TITLE_ID'].lower()
@@ -259,6 +279,9 @@ workflows:
           find "$CM_TMP/prepared/stage" -path '*_build/logs/*' \( -name '*.log' -o -name '*.txt' \) -exec cp -f {} "$CM_TMP/diagnostics/" \; 2>/dev/null || true
           shasum -a 256 "$IPA" "$CM_TMP/output/RomFS.img" | tee "$CM_TMP/diagnostics/sha256.txt"
           df -h "$CM_TMP" | tee "$CM_TMP/diagnostics/disk-after.txt"
+          # IPA verified, RomFS.img moved (not copied) to output and logs/sha256 collected above: extracted/staged tree is now safe to delete before artifact upload.
+          rm -rf "$CM_TMP/prepared" "$CM_TMP/prod.keys" "$CM_TMP/universal-venv"
+          { df -h "$CM_TMP" /; ls -lh "$CM_TMP/output"; du -sh "$CM_TMP/output" "$CM_TMP/diagnostics" 2>/dev/null || true; } | tee "$CM_TMP/diagnostics/disk-after-extracted-cleanup.txt"
     artifacts:
       - .cm-tmp/output/*.ipa
       - .cm-tmp/output/*.img
