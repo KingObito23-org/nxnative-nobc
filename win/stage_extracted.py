@@ -453,11 +453,15 @@ def stage(stage_dir, title_id, package_version, marker=""):
     try:
         build = _find_build(stage_dir, title_id)
     except StageError:
-        if not sw2_layout:
+        # Bare package file (e.g. .nsz at stage root) has no _build either.
+        has_package = any(p.is_file() and p.suffix.lower() in PACKAGE_EXTS
+                          for p in stage_dir.rglob("*"))
+        if not sw2_layout and not has_package:
             raise
         build = stage_dir / f"{title_id}_build"
         build.mkdir(parents=True, exist_ok=True)
-        log(f"no {title_id}_build in archive: created empty {build} for {sw2_layout} layout")
+        log(f"no {title_id}_build in stage: created empty {build} "
+            f"for {sw2_layout or 'packages'} layout")
     _listing(stage_dir, build)
 
     for name in ("shader_cache.bin", "shader_cache.json"):
