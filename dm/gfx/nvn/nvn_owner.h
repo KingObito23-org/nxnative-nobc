@@ -94,7 +94,10 @@ void own_ghost_touch_batch(const uint64_t *serials, size_t n);   // refresh ghos
 typedef struct { uint64_t pool; int64_t off; nvn_texdesc d; } alias_key;
 enum { ALIAS_CELL = 16,          // the index's cells: 64 KB of a pool
        ALIAS_IDLE = 8,           // frames without a lookup that make a shared entry idle to a takeover (frames: a game makes many submissions a frame, Ocarina of Time about 25)
-       ALIAS_IDLE_SUBS = 512 };  // or submissions without one, so a stretch with no present (the frame stands still) still lets a takeover reclaim scratch storage
+       ALIAS_IDLE_SUBS = 512,    // or submissions without one, so a stretch with no present (the frame stands still) still lets a takeover reclaim scratch storage
+       ALIAS_BUF_IDLE = 180,     // frames without a lookup before an unheld buffer texture is pruned (~3 s at 60 fps, ~6 s at 30 fps)
+       ALIAS_BUF_IDLE_SUBS = 4096, // or submissions without one when the frame stands still
+       ALIAS_BUF_TRIM = 4096 };  // unheld idle buffer textures pruned at most per periodic pass
 // Resolution: each takes g_smu, and a texture it publishes under a serial is published in the same hold as the lookup or the check (borrowed, as a serial lookup)
 id own_alias_take(uint64_t serial, const alias_key *k);                 // k's shared texture, marked looked up and published under serial (tex_put); nil (nothing changed) when k has none
 id own_alias_publish(uint64_t serial, const alias_key *k, id o);        // registration: o takes k's bytes over (the entries of the pool it overlaps under another description go, unless a
@@ -132,6 +135,10 @@ typedef struct { uint32_t n, serials, pinned; uint64_t bytes; } own_dead_stats; 
 // covered entry of its pool with independent backing wrote after that last use, goes, max of them at most: from every serial entry that names it or a view of it (each a note), then from the sharing table
 // (retired). use_of is asked of every non-buffer entry. *serials (malloc'ed, the caller frees it; NULL when none) lists the serials whose entries went, *nserials of them. Caller holds g_smu
 own_dead_stats own_alias_dead_locked(uint32_t now, uint32_t idle, uint32_t alias_idle, own_use_fn use_of, uint32_t max, uint64_t **serials, uint32_t *nserials);
+int own_alias_buf_any(void);   // lock-free hint: whether g_alias currently holds any NVN_TEXTURE_TARGET_BUFFER entries
+// Unheld buffer-texture views (not held by live/ghost serials, pins, or g_treg) idle for at least idle_frames frames or idle_subs submissions leave g_alias (up to max per call),
+// bounding g_alias, g_alias_cells, and MTLResidencySet across long sessions without serial-epoch churn. Caller holds g_smu. → how many went
+uint32_t own_alias_trim_buf_locked(uint32_t idle_frames, uint32_t idle_subs, uint32_t max);
 // Caller holds g_smu
 // A pool's Finalize: its sharing-table entries go (retired, own_hook_drop; a new epoch), so do the entries of its live texture objects, whatever they hold, and every serial entry,
 // live or ghost, that names one of those textures, one of `also` (may be NULL) or a part of one (own_hook_parts), or a view of one (each a note). → how many sharing-table entries
@@ -143,11 +150,6 @@ void own_alias_at_locked(const void *pool, int64_t off, void (^fn)(const alias_k
 void own_alias_each_locked(void (^fn)(const alias_key *k, id o));
 typedef struct { uint32_t n, cap, cells; uint64_t evicted, taken, pool_entries, looks; } own_alias_stats;   // entries, capacity, index cells, evicted with pools / on takeover in total, serial entries that went with their pools, entries takeovers looked at
 own_alias_stats own_alias_stats_locked(void);
-typedef struct { uint32_t over_buffer, own; uint64_t own_bytes; } own_alias_unref;   // split: textures over a pool buffer (no memory of their own) / with memory of their own and its size
-uint32_t own_alias_unref_locked(own_alias_unref *split);      // entries no live or ghost entry resolves to (a walk: the memory report); split may be NULL
-uint32_t own_alias_evict_idle_locked(uint64_t idle_subs, uint64_t *bytes);   // no-BC fork, pressure trim: those with memory of their own not looked up for idle_subs submissions are retired
-void own_ghost_limit_set_locked(unsigned limit);              // no-BC fork, pressure trim: the ghost table's limit (NGHOST normal)
-unsigned own_ghost_enforce_locked(void (^each)(id o));        // no-BC fork: drop the least recently used entries, idle or not, down to the limit; each sees them first. → how many
 // The entries only the sharing table keeps: no live or finalized serial, view or pin holds their texture (entry_holds, tex_object_pinned). Bytes count each backing once
 // (buffer-backed views take 0 extra bytes, heap-placed textures count each unique MTLHeap once, standalone/sparse textures count allocatedSize once); writable_bytes is the part
 // made to be drawn into or written by shaders, whose content the pool may not have; oldest_idle is the longest any of them has gone without a lookup, in submissions (issue #2629).
