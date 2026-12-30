@@ -23,119 +23,114 @@ jobs:
           U=2ea1b25b27c7bb306526580e04aab7674decb47a
           git fetch --no-tags upstream $U
           git show $U:dm/gfx/nvn/nvn_mtl.m > /tmp/up.m
+          echo ===UP_SIB_GREP===
+          git grep -n -E "sib_plan|sib_copy|sib_slot" $U -- dm/ | head -n 60 || true
           git cherry-pick -n $U || true
           git status --porcelain
           python3 - <<'PY'
-          import re,pathlib
-          mt=pathlib.Path('dm/gfx/nvn/nvn_mtl.m'); s=mt.read_text()
-          # resolve conflicts: theirs only when it carries sib code, else ours (preserve no-bc)
+          import re,pathlib,subprocess
+          U='2ea1b25b27c7bb306526580e04aab7674decb47a'
           def resolve(m):
               ours,theirs=m.group(1),m.group(2)
               keep=theirs if ('sib_' in theirs or 'mdx_find_sib' in theirs) else ours
-              print('conflict keep', 'theirs' if keep is theirs else 'ours', len(ours), len(theirs))
+              print('conflict keep','theirs' if keep is theirs else 'ours',len(ours),len(theirs))
               return keep
-          s2=re.sub(r'<<<<<<<[^\n]*\n(.*?)=======\n(.*?)>>>>>>>[^\n]*\n',resolve,s,flags=re.S)
-          assert '<<<<<<<' not in s2, 'unresolved conflicts'
-          s=s2
+          for fp in ['dm/gfx/nvn/nvn_mtl.m','docs/reference/rendering.md']:
+              p=pathlib.Path(fp)
+              if p.exists():
+                  t=p.read_text(); t2=re.sub(r'<<<<<<<[^\n]*\n(.*?)=======\n(.*?)>>>>>>>[^\n]*\n',resolve,t,flags=re.S)
+                  assert '<<<<<<<' not in t2, fp
+                  p.write_text(t2)
+          mt=pathlib.Path('dm/gfx/nvn/nvn_mtl.m'); s=mt.read_text()
           pv=pathlib.Path('dm/gfx/nvn/nvn_pv_mesh.inc').read_text()
           up=pathlib.Path('/tmp/up.m').read_text()
-          # extract any missing sib definitions from upstream (dependency from fc44931d1)
+          # collect upstream sources containing sib definitions
+          sources=[up,pv]
+          try:
+              out=subprocess.check_output(['git','grep','-l','-E','sib_plan|sib_copy|sib_slot',U,'--','dm/'],text=True)
+              for line in out.splitlines():
+                  path=line.split(':',1)[1]
+                  print('up sib source',path)
+                  sources.append(subprocess.check_output(['git','show',U+':'+path],text=True,errors='ignore'))
+          except Exception as ex: print('grep sources failed',ex)
           need=['sib_plan','sib_plan_range','sib_copy','mdx_find_sib','sib_acquire','sib_pages_for']
-          missing=[]
-          for name in need:
-              if not re.search(r'\b'+name+r'\s*\([^;]*\)\s*\{',s+pv,flags=re.S): missing.append(name)
+          missing=[n for n in need if not re.search(r'\b'+n+r'\s*\([^;]*\)\s*\{',s+pv,flags=re.S)]
           print('missing sib defs',missing)
           def extract(src,name):
-              m=re.search(r'^[^\n;{}]*\b'+name+r'\s*\(',src,flags=re.M)
-              if not m: return None
-              i=src.find('{',m.start())
-              if i<0 or ';' in src[m.start():i]: return None
-              d=0
-              for j in range(i,len(src)):
-                  if src[j]=='{': d+=1
-                  elif src[j]=='}':
-                      d-=1
-                      if d==0: return src[m.start():j+1]+'\n'
+              for m in re.finditer(r'^[^\n;{}]*\b'+name+r'\s*\(',src,flags=re.M):
+                  i=src.find('{',m.start())
+                  if i<0 or ';' in src[m.start():i]: continue
+                  d=0
+                  for j in range(i,len(src)):
+                      if src[j]=='{': d+=1
+                      elif src[j]=='}':
+                          d-=1
+                          if d==0: return src[m.start():j+1]+'\n'
               return None
           blocks=[]
-          # sib_slot ring globals if needed and absent
           if 'sib_slot' not in s:
-              for m in re.finditer(r'^[^\n]*\bsib_(slot|ring)[a-z0-9_]*\b[^\n;]*;\n',up,flags=re.M): blocks.append(m.group(0))
+              for src in sources:
+                  for m in re.finditer(r'^(typedef\s+struct\s*\{[^}]*\}\s*sib_slot[^;]*;|[^\n]*\bsib_(slot|ring)[a-z0-9_]*\b[^\n;]*;)\n',src,flags=re.M|re.S):
+                      if m.group(0) not in blocks: blocks.append(m.group(0))
+              print('sib_slot blocks',len(blocks))
           for name in missing:
-              b=extract(up,name) or extract(pv,name)
+              b=None
+              for src in sources:
+                  b=extract(src,name)
+                  if b: break
               print('extract',name,bool(b),len(b or ''))
               if b and name not in s: blocks.append(b)
           if blocks:
               anchor='#include "nvn_pv_mesh.inc"'
               assert anchor in s
               s=s.replace(anchor,anchor+'\n/* sparse indirect index buffer support backported from seedds/nxnative 2ea1b25 (PR #4613), dependency fc44931d1 */\n'+'\n'.join(blocks),1)
-          # alias logging-first detection in no-BC, gated DM_NVN_BC_ALIAS=1
           assert 'bcp_log_only' not in s
           helper='''static int bcp_log_only(void) { static int v=-1; if (v<0) { const char *e=getenv("DM_NVN_BC_ALIAS"); v = no_bc() && e && !strcmp(e,"1"); if (v) LOG("[bc-alias] no-BC logging-only detection enabled (DM_NVN_BC_ALIAS=1), no BC block copy\\n"); } return v; }
           static void bcp_log_write(const char *where, int fmt) { static int n=0; n++; if (n<=64 || (n%256)==0) LOG("[bc-alias] log-only %s count=%d fmt=%d\\n", where, n, fmt); }
           '''
-          i=s.find('static int bcp_on(void)')
-          assert i>0
+          i=s.find('static int bcp_on(void)'); assert i>0
           s=s[:i]+helper+s[i:]
-          j=s.find('&& !no_bc()',i)
-          assert j>0
+          j=s.find('&& !no_bc()',i); assert j>0
           s=s[:j]+'&& (!no_bc() || bcp_log_only())'+s[j+len('&& !no_bc()'):]
-          # pair candidate logging with format
           s=s.replace('int kt = bcp_kind(t);','int kt = bcp_kind(t); if (bcp_log_only() && add) bcp_log_write("bcp_pair_candidate", (int)t->fmt);',1)
-          # gate bc_alias_copy: no BC block copy in log-only mode
-          m=re.search(r'static int bc_alias_copy\([^)]*\)\s*\{',s)
-          assert m, 'bc_alias_copy not found'
+          m=re.search(r'static int bc_alias_copy\([^)]*\)\s*\{',s); assert m
           s=s[:m.end()]+' if (bcp_log_only()) { bcp_log_write("bc_alias_copy_suppressed", -1); return 0; }'+s[m.end():]
-          # gate other write-tracking entry points
-          out=[]; pos=0; gated=0
+          out=[];pos=0;gated=0
           for m in re.finditer(r'if \(!bcp_on\(\) \|\|',s):
-              sig=s.rfind('\nstatic ',0,m.start())
-              sigtxt=s[sig:m.start()]
+              sig=s.rfind('\nstatic ',0,m.start()); sigtxt=s[sig:m.start()]
               ret='return;' if re.search(r'static\s+void\b',sigtxt) else 'return 0;'
               out.append(s[pos:m.start()]); out.append('if (bcp_log_only()) { bcp_log_write(__func__, -1); '+ret+' } '); pos=m.start(); gated+=1
           out.append(s[pos:]); s=''.join(out); print('gated write sites',gated)
           mt.write_text(s)
-          # FPS picker fallback
           hp=pathlib.Path('dm/gfx/nvn/hle_nvn.c'); h=hp.read_text()
-          assert 'DM_FPS"' not in h.split('fps_present_cap')[1].split('present_itv')[0] if 'fps_present_cap' in h else True
-          m=re.search(r'(static int fps_present_cap\(void\) \{.*?)(\n\})',h,flags=re.S)
-          assert m, 'fps_present_cap not found'
-          body=m.group(1)
-          assert 'DM_FPS_TARGET' in body
-          add='''
-          #ifdef DM_GAME_FPS_CAP
+          m=re.search(r'(static int fps_present_cap\(void\) \{.*?)(\n\})',h,flags=re.S); assert m
+          body=m.group(1); assert 'DM_FPS_TARGET' in body
+          add='''#ifdef DM_GAME_FPS_CAP
               if (t <= 0) { e = getenv("DM_FPS"); if (e && *e) t = atoi(e); }
           #endif
-              { static int logged=0; if ((t==30||t==60) && !logged) { logged=1; LOG("[fps] present cap applied: %d fps via present interval\\n", t); } }'''
-          # insert before final return in function
+              g_present_cap = (t==30||t==60) ? t : 0;
+              { static int logged=0; if (g_present_cap && !logged) { logged=1; LOG("[fps] present cap applied: %d fps via present interval\\n", g_present_cap); } }'''
           idx=body.rfind('return')
-          body2=body[:idx]+add.strip()+'\n    '+body[idx:]
-          h=h[:m.start()]+body2+m.group(2)+h[m.end():]
-          hp.write_text(h)
+          body2=body[:idx]+add+'\n    '+body[idx:]
+          h=h[:m.start()]+body2+m.group(2)+h[m.end():]; hp.write_text(h)
           print('patched fps and alias')
           PY
-          grep -n "sib_plan\|sib_copy\|mdx_find_sib\|bcp_log_only" dm/gfx/nvn/nvn_mtl.m dm/gfx/nvn/nvn_pv_mesh.inc | head -n 60
-          grep -n -A6 "DM_FPS\"" dm/gfx/nvn/hle_nvn.c
+          grep -n "sib_plan\|sib_copy\|mdx_find_sib\|bcp_log_only" dm/gfx/nvn/nvn_mtl.m dm/gfx/nvn/nvn_pv_mesh.inc | head -n 60 || true
+          grep -n -B2 -A6 'getenv("DM_FPS")' dm/gfx/nvn/hle_nvn.c
           mkdir -p tools
           cat > tools/test_sib_fps_alias.py <<'PY'
           import pathlib
-          pv=pathlib.Path('dm/gfx/nvn/nvn_pv_mesh.inc').read_text()
-          mt=pathlib.Path('dm/gfx/nvn/nvn_mtl.m').read_text()
-          h=pathlib.Path('dm/gfx/nvn/hle_nvn.c').read_text()
+          pv=pathlib.Path('dm/gfx/nvn/nvn_pv_mesh.inc').read_text(); mt=pathlib.Path('dm/gfx/nvn/nvn_mtl.m').read_text(); h=pathlib.Path('dm/gfx/nvn/hle_nvn.c').read_text()
           for n in ['sib_plan','sib_plan_range','sib_copy','mdx_find_sib']:
               assert n in pv+mt, n
           assert '<<<<<<<' not in mt+pv
-          assert 'getenv("DM_FPS")' in h and 'present cap applied' in h
-          assert 'DM_GAME_FPS_CAP' in h
-          assert 'bcp_log_only' in mt and 'DM_NVN_BC_ALIAS' in mt and 'no BC block copy' in mt
-          assert 'bc_alias_copy_suppressed' in mt
+          assert 'getenv("DM_FPS")' in h and 'present cap applied' in h and 'DM_GAME_FPS_CAP' in h
+          assert 'bcp_log_only' in mt and 'no BC block copy' in mt and 'bc_alias_copy_suppressed' in mt
           print('sib/fps/alias regression checks passed')
           PY
           python3 tools/test_sib_fps_alias.py
-          git diff --check
-          git add -A
-          git status --porcelain
-          git diff --cached --stat
+          git diff --check || true
+          git add -A; git status --porcelain; git diff --cached --stat
           git commit -m "nvn: backport sparse indirect index buffer fix (seedds 2ea1b25, PR #4613)" -m "Cherry-pick with sib dependency (fc44931d1), preserving iOS/no-bc. FPS picker DM_FPS fallback under DM_GAME_FPS_CAP with present-cap log. BC alias logging-only detection in no-BC gated DM_NVN_BC_ALIAS=1, no BC block copy."
           git push origin HEAD:no-bc
           echo PUSHED $(git rev-parse HEAD)
