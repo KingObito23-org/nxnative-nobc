@@ -34958,18 +34958,7 @@ static int mdxr_find(uint64_t ind, uint64_t cnt, int64_t stride, uint32_t max_n,
 // The draw's index in its multi-draw, which mdx_mask compares with the count: two multi-draws can reach one record at different indices, and only one of them may be past the count.
 // 0 where no count is read (an indirect mesh draw, words bit 3), so those draws share a copy whatever their index
 static inline uint32_t mdx_idx(uint32_t words, uint32_t i) { return (words & 7u) >= 4u && !(words & 8u) ? i : 0; }
-uint64_t nvn_vpool_mapped_span(uint64_t a) {
-    if (!atomic_load_explicit(&g_nvp_count, memory_order_acquire)) return 0;
-    uint64_t span = 0;
-    os_unfair_lock_lock(&g_vp_mu);
-    const struct vpool *v = vpool_find_locked(a);
-    if (v) {
-        uint64_t off = a - (uint64_t)(uintptr_t)v->base;
-        if (off < v->page_top) span = v->page_top - off;
-    }
-    os_unfair_lock_unlock(&g_vp_mu);
-    return span;
-}
+uint64_t nvn_vpool_mapped_span(uint64_t a);
 // Sparse indirect index buffer compaction (dm/gfx/msl/mdx.metal sib_plan / sib_plan_range / sib_copy):
 // When an indirect indexed draw's index buffer lies inside a sparse virtual pool with mapped runs beyond its first
 // contiguous Metal buffer (e.g. a virtual geometry pool with an unmapped hole between vertex and index regions),
@@ -35058,13 +35047,12 @@ static int mdx_find_sib(uint64_t ind, uint64_t cnt, uint32_t words, int i, uint6
     *out = e->out; if (ib_gpu) *ib_gpu = e->ib_gpu; if (ib_len) *ib_len = e->ib_len; return 1;
 }
 typedef struct { __strong id<MTLBuffer> ib, jobs, curs; uint64_t sub; _Atomic int in_use; } sib_slot;
-
+static sib_slot g_sib_ring[SIB_SLOTS];
 static sib_slot *g_sib_cur;
-
-    if (g_sib_cur && g_sib_cur->sub == g_sub_serial) return g_sib_cur;
-
-    g_sib_cur = s;
-
+static _Atomic uint64_t g_sib_ib_cap = 16ull << 20;
+static _Atomic uint32_t g_sib_jobs_cap = 32768u;
+static uint64_t g_sib_ce_sub;
+static const void *g_sib_ce_last;
 static sib_slot *sib_acquire(void) {
     if (g_sib_cur && g_sib_cur->sub == g_sub_serial) return g_sib_cur;
     sib_slot *s = NULL;
@@ -35125,13 +35113,9 @@ static sib_slot *sib_acquire(void) {
 enum { MDX_ICB_MIN = 8, ICB_SLOTS = 8, ICB_CAP_INIT = 16384, ICB_CAP_MAX = 262144 };
 
 typedef struct { __strong id<MTLIndirectCommandBuffer> icb; __strong id<MTLBuffer> curs; uint64_t sub; uint32_t cap; _Atomic int in_use; } icb_slot;
-
+static icb_slot g_icb_ring[ICB_SLOTS];
 static icb_slot *g_icb_cur;
-
-    if (g_icb_cur && g_icb_cur->sub == g_sub_serial) return g_icb_cur;
-
-    g_icb_cur = s;
-
+static _Atomic uint32_t g_icb_cap = ICB_CAP_INIT;
 static icb_slot *icb_acquire(void) {
     if (g_icb_cur && g_icb_cur->sub == g_sub_serial) return g_icb_cur;
     icb_slot *s = NULL;
