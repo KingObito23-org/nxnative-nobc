@@ -10,17 +10,14 @@ jobs:
         with:
           ref: no-bc
           fetch-depth: 0
-      - name: Cherry-pick upstream twin commit
+      - name: Take upstream owner files for twin fields
         run: |
           git config user.name KingObito23
           git config user.email KingObito23@users.noreply.github.com
           git remote add up https://github.com/seedds/nxnative.git
           git fetch up 8106f7268ec45dce23b629c92fe7b2a373325003
-          git cherry-pick -n -X theirs 8106f7268ec45dce23b629c92fe7b2a373325003 || true
-          git status --short
-          git checkout HEAD -- tests docs dm/games 2>/dev/null || true
+          git checkout 8106f7268ec45dce23b629c92fe7b2a373325003 -- dm/gfx/nvn/nvn_owner.h dm/gfx/nvn/nvn_owner.m
           git diff --cached --stat
-          grep -n pkg_share_key_from dm/gfx/nvn/nvn_mtl.m | head
-          git add dm/gfx/nvn/nvn_mtl.m dm/gfx/nvn/nvn_owner.h dm/gfx/nvn/nvn_owner.m
-          git commit -m 'gfx/nvn: share packaged NvPkg across sRGB and linear twins (port seedds 8106f726)'
+          grep -rn twin dm/gfx/nvn/nvn_owner.h dm/gfx/nvn/nvn_owner.m | head
+          git commit -m 'gfx/nvn: upstream owner twin fields for 8106f726 port'
           git push origin no-bc
