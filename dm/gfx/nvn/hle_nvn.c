@@ -3859,6 +3859,11 @@ static int fps_present_cap(void) {
             g_present_cap=0;
         }
     }
+    #ifdef DM_GAME_FPS_CAP
+    if (t <= 0) { e = getenv("DM_FPS"); if (e && *e) t = atoi(e); }
+#endif
+    g_present_cap = (t==30||t==60) ? t : 0;
+    { static int logged=0; if (g_present_cap && !logged) { logged=1; LOG("[fps] present cap applied: %d fps via present interval\n", g_present_cap); } }
     return g_present_cap;
 }
 static nvn_fstep g_fs;   // present thread only
