@@ -10,21 +10,22 @@ jobs:
         with:
           ref: no-bc
           fetch-depth: 0
-      - name: Add NvPkg twin fmt fields
+      - name: Fix refused and own_view decls
         run: |
           git config user.name KingObito23
           git config user.email KingObito23@users.noreply.github.com
-          grep -n -A3 '@interface NvPkg' dm/gfx/nvn/nvn_mtl.m
-          grep -n 'twin' dm/gfx/nvn/nvn_mtl.m | head -40
+          git remote add up https://github.com/seedds/nxnative.git || true
+          git fetch up 8106f7268ec45dce23b629c92fe7b2a373325003
+          git show 8106f7268ec45dce23b629c92fe7b2a373325003:dm/gfx/nvn/nvn_owner.h | grep -n own_view || true
+          grep -rn own_view dm/gfx/nvn/ | head -40
           python3 - <<'PY'
           import pathlib
           p=pathlib.Path('dm/gfx/nvn/nvn_mtl.m'); s=p.read_text()
-          s=s.replace('tex, spare, view;','tex, spare, view, twin;',1)
-          s=s.replace('int sparse, vbase, part;','int fmt, sparse, vbase, part;',1)
+          if 'uint8_t refused' not in s:
+           s=s.replace('int fmt, sparse, vbase, part;','int fmt, sparse, vbase, part;\n    uint8_t refused;',1)
           p.write_text(s)
           PY
           grep -n -A3 '@interface NvPkg' dm/gfx/nvn/nvn_mtl.m
-          git diff --stat
           git add dm/gfx/nvn/nvn_mtl.m
-          git commit -m 'gfx/nvn: NvPkg twin/fmt fields for 8106f726 port'
+          git commit -m 'gfx/nvn: restore NvPkg refused field for 8106f726 port' || true
           git push origin no-bc
