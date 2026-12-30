@@ -213,3 +213,4 @@ int own_alias_del_locked(const alias_key *k);                          // 1 when
 uint32_t own_alias_take_over_locked(const alias_key *k);               // the takeover alone. → how many went
 int own_check_locked(char *why, size_t n);   // the invariants: 1, or 0 with the first difference in why
 int own_view_is_direct(id view);
+void own_view_mark_direct(id view);
