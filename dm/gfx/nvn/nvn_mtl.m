@@ -34958,6 +34958,18 @@ static int mdxr_find(uint64_t ind, uint64_t cnt, int64_t stride, uint32_t max_n,
 // The draw's index in its multi-draw, which mdx_mask compares with the count: two multi-draws can reach one record at different indices, and only one of them may be past the count.
 // 0 where no count is read (an indirect mesh draw, words bit 3), so those draws share a copy whatever their index
 static inline uint32_t mdx_idx(uint32_t words, uint32_t i) { return (words & 7u) >= 4u && !(words & 8u) ? i : 0; }
+uint64_t nvn_vpool_mapped_span(uint64_t a) {
+    if (!atomic_load_explicit(&g_nvp_count, memory_order_acquire)) return 0;
+    uint64_t span = 0;
+    os_unfair_lock_lock(&g_vp_mu);
+    const struct vpool *v = vpool_find_locked(a);
+    if (v) {
+        uint64_t off = a - (uint64_t)(uintptr_t)v->base;
+        if (off < v->page_top) span = v->page_top - off;
+    }
+    os_unfair_lock_unlock(&g_vp_mu);
+    return span;
+}
 // Sparse indirect index buffer compaction (dm/gfx/msl/mdx.metal sib_plan / sib_plan_range / sib_copy):
 // When an indirect indexed draw's index buffer lies inside a sparse virtual pool with mapped runs beyond its first
 // contiguous Metal buffer (e.g. a virtual geometry pool with an unmapped hole between vertex and index regions),
@@ -35044,6 +35056,144 @@ static int mdx_find_sib(uint64_t ind, uint64_t cnt, uint32_t words, int i, uint6
     if (!mdx_live()) return 0;
     const mdx_ent *e = mdx_slot_ib(ind, cnt, words, mdx_idx(words, (uint32_t)i), ibuf, itype); if (e->tag != g_mdx_tag) return 0;
     *out = e->out; if (ib_gpu) *ib_gpu = e->ib_gpu; if (ib_len) *ib_len = e->ib_len; return 1;
+}
+typedef struct { __strong id<MTLBuffer> ib, jobs, curs; uint64_t sub; _Atomic int in_use; } sib_slot;
+
+static sib_slot *g_sib_cur;
+
+    if (g_sib_cur && g_sib_cur->sub == g_sub_serial) return g_sib_cur;
+
+    g_sib_cur = s;
+
+static sib_slot *sib_acquire(void) {
+    if (g_sib_cur && g_sib_cur->sub == g_sub_serial) return g_sib_cur;
+    sib_slot *s = NULL;
+    for (int pass = 0; pass < 2 && !s; pass++) {
+        for (int i = 0; i < SIB_SLOTS; i++) {
+            int expected = 0;
+            if (atomic_compare_exchange_strong_explicit(&g_sib_ring[i].in_use, &expected, 1, memory_order_acq_rel, memory_order_relaxed)) {
+                s = &g_sib_ring[i]; break;
+            }
+        }
+        if (!s && g_fence) mtl_wait_at(g_fence, UINT64_MAX, WS_ALLOC);
+    }
+    if (!s) MDIE("sparse indirect index staging ring exhausted");
+    uint64_t want_ib = atomic_load_explicit(&g_sib_ib_cap, memory_order_relaxed);
+    uint32_t want_jobs = atomic_load_explicit(&g_sib_jobs_cap, memory_order_relaxed);
+    int added = 0;
+    if (!s->ib || s->ib.length < want_ib) {
+        if (s->ib) defer_obj_release(s->ib);
+        s->ib = [g_dev newBufferWithLength:(NSUInteger)want_ib options:MTLResourceStorageModePrivate];
+        if (!s->ib) MDIE("sparse indirect index staging buffer (%llu bytes)", (unsigned long long)want_ib);
+        s->ib.label = @"SIB compact indices"; res_add(s->ib); added = 1;
+    }
+    size_t jbytes = (size_t)want_jobs * 32u;
+    if (!s->jobs || s->jobs.length < jbytes) {
+        if (s->jobs) defer_obj_release(s->jobs);
+        s->jobs = [g_dev newBufferWithLength:jbytes options:MTLResourceStorageModePrivate];
+        if (!s->jobs) MDIE("sparse indirect index job buffer (%zu bytes)", jbytes);
+        s->jobs.label = @"SIB copy jobs"; res_add(s->jobs); added = 1;
+    }
+    if (!s->curs) {
+        s->curs = [g_dev newBufferWithLength:16 options:MTLResourceStorageModeShared];
+        if (!s->curs) MDIE("sparse indirect index cursor buffer");
+        s->curs.label = @"SIB cursors"; res_add(s->curs); added = 1;
+    }
+    if (added) res_commit();
+    uint32_t *c = (uint32_t *)s->curs.contents;
+    c[0] = 0; c[1] = 0; c[2] = 0; c[3] = (uint32_t)MIN((uint64_t)s->ib.length, (uint64_t)UINT32_MAX);
+    s->sub = g_sub_serial;
+    g_sib_cur = s;
+    id<MTLBuffer> curs_keep = s->curs;
+    [g_commit_blocks addObject:^{
+        const uint32_t *cc = (const uint32_t *)curs_keep.contents;
+        uint32_t ob = cc[1], oj = cc[2];
+        if (ob) {
+            uint64_t cur = atomic_load_explicit(&g_sib_ib_cap, memory_order_relaxed);
+            if (cur < (128ull << 20)) atomic_store_explicit(&g_sib_ib_cap, cur * 2, memory_order_relaxed);
+            static int n; if (n++ < 4) MLOG("sparse indirect index staging overflowed %llu MB; growing buffer", (unsigned long long)(cur >> 20));
+        }
+        if (oj) {
+            uint32_t cur = atomic_load_explicit(&g_sib_jobs_cap, memory_order_relaxed);
+            if (cur < 262144u) atomic_store_explicit(&g_sib_jobs_cap, cur * 2, memory_order_relaxed);
+            static int n; if (n++ < 4) MLOG("sparse indirect index job list overflowed %u jobs; growing buffer", cur);
+        }
+        atomic_store_explicit(&s->in_use, 0, memory_order_release);
+    }];
+    return s;
+}
+enum { MDX_ICB_MIN = 8, ICB_SLOTS = 8, ICB_CAP_INIT = 16384, ICB_CAP_MAX = 262144 };
+
+typedef struct { __strong id<MTLIndirectCommandBuffer> icb; __strong id<MTLBuffer> curs; uint64_t sub; uint32_t cap; _Atomic int in_use; } icb_slot;
+
+static icb_slot *g_icb_cur;
+
+    if (g_icb_cur && g_icb_cur->sub == g_sub_serial) return g_icb_cur;
+
+    g_icb_cur = s;
+
+static icb_slot *icb_acquire(void) {
+    if (g_icb_cur && g_icb_cur->sub == g_sub_serial) return g_icb_cur;
+    icb_slot *s = NULL;
+    for (int pass = 0; pass < 2 && !s; pass++) {
+        for (int i = 0; i < ICB_SLOTS; i++) {
+            int expected = 0;
+            if (atomic_compare_exchange_strong_explicit(&g_icb_ring[i].in_use, &expected, 1, memory_order_acq_rel, memory_order_relaxed)) {
+                s = &g_icb_ring[i]; break;
+            }
+        }
+        if (!s && g_fence) mtl_wait_at(g_fence, UINT64_MAX, WS_ALLOC);
+    }
+    if (!s) MDIE("multi-draw indirect command buffer ring exhausted");
+    uint32_t want_cap = atomic_load_explicit(&g_icb_cap, memory_order_relaxed);
+    int added = 0;
+    if (!s->icb || s->cap < want_cap) {
+        if (s->icb) defer_obj_release(s->icb);
+        MTLIndirectCommandBufferDescriptor *desc = [MTLIndirectCommandBufferDescriptor new];
+        desc.commandTypes = MTLIndirectCommandTypeDraw | MTLIndirectCommandTypeDrawIndexed;
+        desc.inheritPipelineState = YES;
+        desc.inheritBuffers = YES;
+        desc.maxVertexBufferBindCount = 0;
+        desc.maxFragmentBufferBindCount = 0;
+        s->icb = [g_dev newIndirectCommandBufferWithDescriptor:desc maxCommandCount:want_cap options:MTLResourceStorageModePrivate];
+        if (!s->icb) MDIE("multi-draw indirect command buffer (%u commands)", want_cap);
+        s->icb.label = @"MDX multi-draw ICB"; res_add(s->icb); s->cap = want_cap; added = 1;
+    }
+    if (!s->curs) {
+        s->curs = [g_dev newBufferWithLength:16 options:MTLResourceStorageModeShared];
+        if (!s->curs) MDIE("multi-draw ICB cursor buffer");
+        s->curs.label = @"MDX ICB cursors"; res_add(s->curs); added = 1;
+    }
+    if (added) res_commit();
+    uint32_t *c = (uint32_t *)s->curs.contents;
+    c[0] = 0; c[1] = 0; c[2] = s->cap; c[3] = 0;
+    s->sub = g_sub_serial;
+    g_icb_cur = s;
+    id<MTLBuffer> curs_keep = s->curs;
+    uint32_t cap_used = s->cap;
+    [g_commit_blocks addObject:^{
+        const uint32_t *cc = (const uint32_t *)curs_keep.contents;
+        uint32_t req = cc[1];
+        if (req > cap_used) {
+            uint32_t cur = atomic_load_explicit(&g_icb_cap, memory_order_relaxed);
+            uint32_t next = cur;
+            while (next < req && next < ICB_CAP_MAX) next <<= 1;
+            if (next > ICB_CAP_MAX) next = ICB_CAP_MAX;
+            if (next > cur) atomic_store_explicit(&g_icb_cap, next, memory_order_relaxed);
+            static int n;
+            if (req > ICB_CAP_MAX) RED_ONCE(208, "multi-draw ICB exceeded %u live commands in one submission (%u requested; trailing draws truncated)", (unsigned)ICB_CAP_MAX, req);
+            else if (n++ < 4) MLOG("multi-draw ICB needed %u commands (cap %u); growing to %u", req, cap_used, next);
+        }
+        atomic_store_explicit(&s->in_use, 0, memory_order_release);
+    }];
+    return s;
+}
+
+static inline int mdx_icb_ok_m(const p_multi_draw *m, uint32_t words) {
+    if (!mdi_icb_on() || passdump()) return 0;
+    if (!m || m->max < MDX_ICB_MIN || (words >> 4) != 0) return 0;
+    if (m->itype == 0) return 0;
+    return m->prim == 0 || m->prim == 1 || m->prim == 3 || m->prim == 4 || m->prim == 5;
 }
 static mdx_ent *mdx_slot(uint64_t ind, uint64_t cnt, uint32_t words, uint32_t i) {   // its entry in this tag, or the free slot for it; i: mdx_idx
     for (uint64_t h = ((ind ^ cnt * 0xD6E8FEB86659FD93ull ^ ((uint64_t)i << 32 | words) * 0xBF58476D1CE4E5B9ull) * 0x9E3779B97F4A7C15ull) >> 48;; h = (h + 1) & (MDX_SLOTS - 1)) { mdx_ent *e = &g_mdx[h]; if (e->tag != g_mdx_tag || (e->ind == ind && e->cnt == cnt && e->words == words && e->i == i)) return e; }
@@ -35593,114 +35743,6 @@ static uint32_t quad_strip_cpu(const p_draw *dw, const p_draw_idx *di, uint64_t 
 }
 #include "nvn_pv_mesh.inc"
 /* sparse indirect index buffer support backported from seedds/nxnative 2ea1b25 (PR #4613), dependency fc44931d1 */
-typedef struct { __strong id<MTLBuffer> ib, jobs, curs; uint64_t sub; _Atomic int in_use; } sib_slot;
-
-static sib_slot g_sib_ring[SIB_SLOTS];
-
-static sib_slot *g_sib_cur;
-
-    sib_slot *s = NULL;
-
-    sib_slot *sib = (nq_sib || nrq_sib) ? sib_acquire() : NULL;
-
-kernel void sib_copy(device const sib_cargs *a [[buffer(0)]], uint g [[threadgroup_position_in_grid]], uint lid [[thread_position_in_threadgroup]]) {
-  sib_cargs c = *a;
-  if (g >= c.jobs_cap) return;
-  sib_job j = c.jobs[g];
-  device uchar *dst = c.out_ib + j.dst_byte;
-  for (uint k = lid; k < j.count; k += 64u) {
-    ulong bo = ((ulong)j.first_idx + (ulong)k) * (ulong)j.isz + (ulong)j.page_off;
-    ulong pg = bo >> 12;
-    uint po = (uint)(bo & 0xFFFu);
-    if (j.isz == 2u) {
-      ushort v = 0;
-      if (po <= 4094u) {
-        ulong p_gpu = pg < (ulong)j.page_cnt ? j.pages[pg] : 0ul;
-        if (p_gpu) v = *(device const ushort *)((device const uchar *)p_gpu + po);
-      } else {
-        ulong p0 = pg < (ulong)j.page_cnt ? j.pages[pg] : 0ul;
-        ulong p1 = (pg + 1ul) < (ulong)j.page_cnt ? j.pages[pg + 1ul] : 0ul;
-        uchar b0 = p0 ? *((device const uchar *)p0 + 4095u) : 0;
-        uchar b1 = p1 ? *((device const uchar *)p1) : 0;
-        v = (ushort)b0 | ((ushort)b1 << 8);
-      }
-      ((device ushort *)dst)[k] = v;
-    } else {
-      uint v = 0u;
-      if (po <= 4092u) {
-        ulong p_gpu = pg < (ulong)j.page_cnt ? j.pages[pg] : 0ul;
-        if (p_gpu) v = *(device const uint *)((device const uchar *)p_gpu + po);
-      } else {
-        for (uint b = 0u; b < 4u; b++) {
-          ulong bbo = bo + (ulong)b;
-          ulong bpg = bbo >> 12;
-          ulong p_gpu = bpg < (ulong)j.page_cnt ? j.pages[bpg] : 0ul;
-          uchar bv = p_gpu ? *((device const uchar *)p_gpu + (uint)(bbo & 0xFFFu)) : 0;
-          v |= (uint)bv << (b * 8u);
-        }
-      }
-      ((device uint *)dst)[k] = v;
-    }
-  }
-}
-
-static sib_slot *sib_acquire(void) {
-    if (g_sib_cur && g_sib_cur->sub == g_sub_serial) return g_sib_cur;
-    sib_slot *s = NULL;
-    for (int pass = 0; pass < 2 && !s; pass++) {
-        for (int i = 0; i < SIB_SLOTS; i++) {
-            int expected = 0;
-            if (atomic_compare_exchange_strong_explicit(&g_sib_ring[i].in_use, &expected, 1, memory_order_acq_rel, memory_order_relaxed)) {
-                s = &g_sib_ring[i]; break;
-            }
-        }
-        if (!s && g_fence) mtl_wait_at(g_fence, UINT64_MAX, WS_ALLOC);
-    }
-    if (!s) MDIE("sparse indirect index staging ring exhausted");
-    uint64_t want_ib = atomic_load_explicit(&g_sib_ib_cap, memory_order_relaxed);
-    uint32_t want_jobs = atomic_load_explicit(&g_sib_jobs_cap, memory_order_relaxed);
-    int added = 0;
-    if (!s->ib || s->ib.length < want_ib) {
-        if (s->ib) defer_obj_release(s->ib);
-        s->ib = [g_dev newBufferWithLength:(NSUInteger)want_ib options:MTLResourceStorageModePrivate];
-        if (!s->ib) MDIE("sparse indirect index staging buffer (%llu bytes)", (unsigned long long)want_ib);
-        s->ib.label = @"SIB compact indices"; res_add(s->ib); added = 1;
-    }
-    size_t jbytes = (size_t)want_jobs * 32u;
-    if (!s->jobs || s->jobs.length < jbytes) {
-        if (s->jobs) defer_obj_release(s->jobs);
-        s->jobs = [g_dev newBufferWithLength:jbytes options:MTLResourceStorageModePrivate];
-        if (!s->jobs) MDIE("sparse indirect index job buffer (%zu bytes)", jbytes);
-        s->jobs.label = @"SIB copy jobs"; res_add(s->jobs); added = 1;
-    }
-    if (!s->curs) {
-        s->curs = [g_dev newBufferWithLength:16 options:MTLResourceStorageModeShared];
-        if (!s->curs) MDIE("sparse indirect index cursor buffer");
-        s->curs.label = @"SIB cursors"; res_add(s->curs); added = 1;
-    }
-    if (added) res_commit();
-    uint32_t *c = (uint32_t *)s->curs.contents;
-    c[0] = 0; c[1] = 0; c[2] = 0; c[3] = (uint32_t)MIN((uint64_t)s->ib.length, (uint64_t)UINT32_MAX);
-    s->sub = g_sub_serial;
-    g_sib_cur = s;
-    id<MTLBuffer> curs_keep = s->curs;
-    [g_commit_blocks addObject:^{
-        const uint32_t *cc = (const uint32_t *)curs_keep.contents;
-        uint32_t ob = cc[1], oj = cc[2];
-        if (ob) {
-            uint64_t cur = atomic_load_explicit(&g_sib_ib_cap, memory_order_relaxed);
-            if (cur < (128ull << 20)) atomic_store_explicit(&g_sib_ib_cap, cur * 2, memory_order_relaxed);
-            static int n; if (n++ < 4) MLOG("sparse indirect index staging overflowed %llu MB; growing buffer", (unsigned long long)(cur >> 20));
-        }
-        if (oj) {
-            uint32_t cur = atomic_load_explicit(&g_sib_jobs_cap, memory_order_relaxed);
-            if (cur < 262144u) atomic_store_explicit(&g_sib_jobs_cap, cur * 2, memory_order_relaxed);
-            static int n; if (n++ < 4) MLOG("sparse indirect index job list overflowed %u jobs; growing buffer", cur);
-        }
-        atomic_store_explicit(&s->in_use, 0, memory_order_release);
-    }];
-    return s;
-}
 
 static int sib_pages_for(uint64_t addr, uint64_t *pg_gpu, uint32_t *pg_off, uint32_t *pg_cnt) {
     uint64_t vg = nvn_sparse_gen();
