@@ -3770,7 +3770,7 @@ static _Atomic int g_high_cap = 60;
 static int fps_high(void) {
     int v = __atomic_load_n(&g_fps_high, __ATOMIC_RELAXED);
     if (v < 0) {
-        const char *e = getenv("DM_FPS_TARGET"); int t = e ? atoi(e) : DM_GAME_FPS_TARGET;
+        const char *e = getenv("DM_FPS_TARGET"); int t = e ? atoi(e) : DM_GAME_FPS_TARGET; if (t <= 0) { const char *f = getenv("DM_FPS"); if (f && *f) t = atoi(f); }
         v = t == 120 && DM_GAME_FPS_MAX >= 120 && !dm_fps_state && (dm_fps_lock_engine() || display_mode());
         if (t == 120 && DM_GAME_FPS_MAX >= 120 && !v) LOG("[RED] [nvn] 120 fps: this main has %s, so it runs at 60", dm_fps_state ? "a frame step in whole vsyncs" : "no engine frame limit the host writes, and display mode is off");
         __atomic_store_n(&g_fps_high, v, __ATOMIC_RELAXED);
@@ -3862,7 +3862,7 @@ static int fps_present_cap(void) {
     #ifdef DM_GAME_FPS_CAP
     if (t <= 0) { e = getenv("DM_FPS"); if (e && *e) t = atoi(e); }
 #endif
-    g_present_cap = (t==30||t==60) ? t : 0;
+    
     { static int logged=0; if (g_present_cap && !logged) { logged=1; LOG("[fps] present cap applied: %d fps via present interval\n", g_present_cap); } }
     return g_present_cap;
 }
