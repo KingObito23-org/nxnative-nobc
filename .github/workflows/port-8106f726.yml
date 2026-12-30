@@ -10,14 +10,18 @@ jobs:
         with:
           ref: no-bc
           fetch-depth: 0
-      - name: Take upstream owner files for twin fields
+      - name: Restore King owner, add twin fields
         run: |
           git config user.name KingObito23
           git config user.email KingObito23@users.noreply.github.com
-          git remote add up https://github.com/seedds/nxnative.git
-          git fetch up 8106f7268ec45dce23b629c92fe7b2a373325003
-          git checkout 8106f7268ec45dce23b629c92fe7b2a373325003 -- dm/gfx/nvn/nvn_owner.h dm/gfx/nvn/nvn_owner.m
-          git diff --cached --stat
-          grep -rn twin dm/gfx/nvn/nvn_owner.h dm/gfx/nvn/nvn_owner.m | head
-          git commit -m 'gfx/nvn: upstream owner twin fields for 8106f726 port'
+          git checkout ccdda2e -- dm/gfx/nvn/nvn_owner.h dm/gfx/nvn/nvn_owner.m
+          grep -rn NvPkg dm/gfx/nvn/nvn_owner.h dm/gfx/nvn/nvn_owner.m | head -40
+          python3 - <<'PY'
+          import pathlib,re
+          for fn in ['dm/gfx/nvn/nvn_owner.h','dm/gfx/nvn/nvn_owner.m','dm/gfx/nvn/nvn_mtl.m']:
+           p=pathlib.Path(fn); s=p.read_text()
+           print(fn, 'twin' in s, 'NvPkg' in s)
+          PY
+          git add dm/gfx/nvn/nvn_owner.h dm/gfx/nvn/nvn_owner.m
+          git commit -m 'gfx/nvn: restore King owner files (8106f726 port fix)' || true
           git push origin no-bc
