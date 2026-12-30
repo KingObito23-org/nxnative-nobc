@@ -254,7 +254,6 @@ static uint32_t pv_mdx_extra_bst(const prog_t *const bst[5], const p_draw *dw, c
     return ((uint32_t)prim << 4) | ((uint32_t)vs->rf.pvm_prims << 8) | (no_cnt ? 8u : 0u);
 }
 
-/* sib helper for pv_mesh (seedds 2ea1b25, PR #4613) */ static int mdx_find_sib(uint64_t ind, uint64_t cnt, uint32_t words, int i, uint64_t ibuf, uint8_t itype, id<MTLBuffer> *out, id<MTLBuffer> *ib_gpu, uint64_t *ib_len) {     if (!mdx_live()) return 0;     const mdx_ent *e = mdx_slot_ib(ind, cnt, words, mdx_idx(words, (uint32_t)i), ibuf, itype); if (e->tag != g_mdx_tag) return 0;     *out = e->out; if (ib_gpu) *ib_gpu = e->ib_gpu; if (ib_len) *ib_len = e->ib_len; return 1; } // Fast multi-draw chaining for consecutive indirect-count pv_mesh draws in the same open pass.
 static struct { const uint8_t *next; const void *enc; uint64_t cnt, pass, ibuf, pgen, vgen; int i; uint32_t prims, words; pvm_block tpl; } g_pvm_mdxc;
 
 static int pv_mdx_next(const p_draw *dw, const p_draw_idx *di) {
