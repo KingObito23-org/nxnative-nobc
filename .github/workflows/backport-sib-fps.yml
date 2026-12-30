@@ -14,31 +14,67 @@ jobs:
         with:
           ref: no-bc
           fetch-depth: 0
-      - name: fix-conflict-markers
+      - name: fix-sib-decls
         run: |
           set -euo pipefail
           git config user.name github-actions; git config user.email github-actions@github.com
-          echo ===MARKER_FILES===
-          grep -rl '^<<<<<<<' --exclude-dir=.git . || true
+          git remote add upstream https://github.com/seedds/nxnative.git
+          U=2ea1b25b27c7bb306526580e04aab7674decb47a
+          git fetch --no-tags upstream $U
+          git grep -n -E "ib_is_sparse|mdx_find_sib" $U -- dm/ | head -n 40 || true
           python3 - <<'PY'
           import re,pathlib,subprocess
-          files=subprocess.check_output(['grep','-rl','^<<<<<<<','--exclude-dir=.git','.'],text=True).splitlines()
-          for fp in files:
-              p=pathlib.Path(fp); t=p.read_text(errors='ignore')
-              def resolve(m):
-                  ours,theirs=m.group(1),m.group(2)
-                  keep=theirs if 'sib' in theirs else ours
-                  print(fp,'keep','theirs' if keep is theirs else 'ours',len(ours),len(theirs))
-                  print('OURS:',ours[:400]); print('THEIRS:',theirs[:400])
-                  return keep
-              t2=re.sub(r'<<<<<<<[^\n]*\n(.*?)=======\n(.*?)>>>>>>>[^\n]*\n',resolve,t,flags=re.S)
-              assert '<<<<<<<' not in t2, fp
-              p.write_text(t2)
-          print('resolved',files)
+          U='2ea1b25b27c7bb306526580e04aab7674decb47a'
+          mt=pathlib.Path('dm/gfx/nvn/nvn_mtl.m'); s=mt.read_text()
+          pv=pathlib.Path('dm/gfx/nvn/nvn_pv_mesh.inc').read_text()
+          sources=[]
+          out=subprocess.check_output(['git','grep','-l','-E','ib_is_sparse|mdx_find_sib',U,'--','dm/'],text=True)
+          for line in out.splitlines():
+              path=line.split(':',1)[1]; print('source',path)
+              sources.append(subprocess.check_output(['git','show',U+':'+path],text=True,errors='ignore'))
+          def extract(src,name):
+              for m in re.finditer(r'^[^\n;{}]*\b'+name+r'\s*\(',src,flags=re.M):
+                  i=src.find('{',m.start())
+                  if i<0 or ';' in src[m.start():i]: continue
+                  d=0
+                  for j in range(i,len(src)):
+                      if src[j]=='{': d+=1
+                      elif src[j]=='}':
+                          d-=1
+                          if d==0: return src[m.start():j+1]+'\n'
+              return None
+          def signature(src,name):
+              b=extract(src,name)
+              return b[:b.find('{')].strip()+';' if b else None
+          anchor='#include "nvn_pv_mesh.inc"'
+          assert anchor in s
+          pre=s[:s.find(anchor)]
+          inserts=[]
+          for name in ['ib_is_sparse','mdx_find_sib']:
+              defined=re.search(r'\b'+name+r'\s*\([^;]*\)\s*\{',s,flags=re.S)
+              print(name,'defined in king',bool(defined),'used in pv',name in pv,'before include',name in pre)
+              if name not in pre:
+                  if not defined:
+                      b=None
+                      for src in sources:
+                          b=extract(src,name)
+                          if b: break
+                      print('extract def',name,bool(b))
+                      assert b, name
+                      inserts.append(b)
+                  else:
+                      sig=signature(s,name)
+                      print('forward decl',sig)
+                      assert sig
+                      inserts.append(sig+'\n')
+          if inserts:
+              s=s.replace(anchor,'/* sib forward declarations/definitions for pv_mesh (seedds 2ea1b25) */\n'+'\n'.join(inserts)+anchor,1)
+              mt.write_text(s)
+          print('inserts',len(inserts))
           PY
           python3 tools/test_sib_fps_alias.py
-          if grep -rn '^<<<<<<<' --exclude-dir=.git .; then exit 1; else echo no-markers; fi
+          grep -n "ib_is_sparse\|mdx_find_sib" dm/gfx/nvn/nvn_mtl.m | head -n 20
           git add -A; git status --porcelain; git diff --cached --stat
-          git commit -m "nvn: resolve mdx.metal conflict from sib backport" || { echo nothing-to-commit; exit 0; }
+          git commit -m "nvn: declare sib helpers before pv_mesh include" || { echo nothing; exit 0; }
           git push origin HEAD:no-bc
           echo PUSHED $(git rev-parse HEAD)
