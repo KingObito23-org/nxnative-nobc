@@ -40,8 +40,6 @@ kernel void mdx_mask_range(device const mrjob *j [[buffer(0)]], uint t [[thread_
   for (uint k = 0; k < w; k++) dst[k] = live ? src[k] : 0u;
   pvm_grid(dst, m.words);
 }
-<<<<<<< HEAD
-=======
 
 // Sparse indirect index buffer compaction (nvn_mtl.m mdx_run_core / sib): when an indirect indexed draw's
 // index buffer lies in a sparse virtual pool with mapped runs beyond its first contiguous Metal buffer,
@@ -270,4 +268,3 @@ kernel void icb_encode(device const icb_rjob *j [[buffer(0)]], uint t [[thread_p
     cmd.draw_indexed_primitives(pt, cnt, (device const uint *)ib_addr, inst, (int)bv, binst);
   }
 }
->>>>>>> 2ea1b25b2 (nvn/pv_mesh: compact sparse index buffers in mesh fallback (PR #4613))
