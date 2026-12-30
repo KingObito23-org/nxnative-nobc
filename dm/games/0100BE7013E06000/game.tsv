@@ -32,3 +32,7 @@ shader_groups	/data/=data
 shader_note	Ni no Kuni II: Revenant Kingdom PRINCE’S EDITION shaders
 # The game sets NVN near = 0 during startup.
 depth_mode	zero
+# ---- Frame rate ----
+# Launcher 30/60 FPS picker (30 default), like Bananza: fps_cap gates the
+# DM_FPS choice row in dm/games/settings.tsv; DM_FPS caps present in host.
+fps_cap	1
