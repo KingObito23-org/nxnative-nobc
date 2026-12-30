@@ -10,13 +10,16 @@ jobs:
         with:
           ref: no-bc
           fetch-depth: 0
-      - name: Apply upstream twin patch
+      - name: Cherry-pick upstream twin commit
         run: |
           git config user.name KingObito23
           git config user.email KingObito23@users.noreply.github.com
-          curl -sL https://github.com/seedds/nxnative/commit/8106f7268ec45dce23b629c92fe7b2a373325003.patch -o /tmp/up.patch
-          git apply --3way --include='dm/gfx/nvn/nvn_mtl.m' --include='dm/gfx/nvn/nvn_owner.h' --include='dm/gfx/nvn/nvn_owner.m' /tmp/up.patch
-          git diff --stat
+          git remote add up https://github.com/seedds/nxnative.git
+          git fetch up 8106f7268ec45dce23b629c92fe7b2a373325003
+          git cherry-pick -n -X theirs 8106f7268ec45dce23b629c92fe7b2a373325003 || true
+          git status --short
+          git checkout HEAD -- tests docs dm/games 2>/dev/null || true
+          git diff --cached --stat
           grep -n pkg_share_key_from dm/gfx/nvn/nvn_mtl.m | head
           git add dm/gfx/nvn/nvn_mtl.m dm/gfx/nvn/nvn_owner.h dm/gfx/nvn/nvn_owner.m
           git commit -m 'gfx/nvn: share packaged NvPkg across sRGB and linear twins (port seedds 8106f726)'
