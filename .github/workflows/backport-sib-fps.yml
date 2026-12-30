@@ -14,31 +14,24 @@ jobs:
         with:
           ref: no-bc
           fetch-depth: 0
-      - name: diagnose3
+      - name: diagnose4
         run: |
           set +e; set +o pipefail
           git remote add upstream https://github.com/seedds/nxnative.git
           git fetch --no-tags upstream 2ea1b25b27c7bb306526580e04aab7674decb47a
           U=2ea1b25b27c7bb306526580e04aab7674decb47a
-          echo ===UP_SIB_MTL_PARENT===
-          git show $U^:dm/gfx/nvn/nvn_mtl.m > /tmp/up.m; grep -n "sib_\|mdx_find\|sparse" /tmp/up.m
-          echo ===UP_SIB_MTL_NEW===
-          git show $U:dm/gfx/nvn/nvn_mtl.m > /tmp/up2.m; grep -n "sib_\|mdx_find\|sparse" /tmp/up2.m
-          echo ===UP_SIB_PV_NEW===
-          git show $U:dm/gfx/nvn/nvn_pv_mesh.inc > /tmp/up.inc; grep -n "sib_" /tmp/up.inc
-          echo ===KING_MDX===
-          grep -n "mdx_\|sparse\|SIB\|index.*compact" dm/gfx/nvn/nvn_mtl.m > /tmp/k.txt; head -n 80 /tmp/k.txt
-          echo ===BCP_ON===
-          sed -n '38320,38370p' dm/gfx/nvn/nvn_mtl.m
-          echo ===BCP_FUNCS===
-          grep -n "^static.*bcp_\|^static.*bc_alias" dm/gfx/nvn/nvn_mtl.m
-          echo ===PRESENT_ITV===
-          sed -n '3840,3930p' dm/gfx/nvn/hle_nvn.c
-          echo ===GAME_FPS_CAP_ALL===
-          grep -rn "DM_GAME_FPS_CAP" --exclude-dir=.git . > /tmp/g.txt; head -n 40 /tmp/g.txt
-          echo ===DM_FPS_PICKER===
-          grep -rn "DM_FPS\"" dm/ tools/ > /tmp/p.txt; head -n 40 /tmp/p.txt
-          echo ===UP_TESTS===
-          git ls-tree -r --name-only $U | grep -iE "test.*(sib|pv|mesh)|sib.*test" 
-          git grep -n "sib_plan" $U -- tests/ dm/ | head -n 40
+          echo ===PRESENT===
+          sed -n '3840,3915p' dm/gfx/nvn/hle_nvn.c
+          echo ===BCP_ON_AND_MATCH===
+          grep -n "bcp_on\|bcp_match\|bc_alias_copy\|bcp_write\|bcp_pair" dm/gfx/nvn/nvn_mtl.m
+          sed -n '38325,38420p' dm/gfx/nvn/nvn_mtl.m
+          echo ===UP_SIB_IDENTS===
+          git show $U:dm/gfx/nvn/nvn_pv_mesh.inc > /tmp/up.inc; grep -oE "(sib|mdx)_[a-z0-9_]+" /tmp/up.inc | sort -u
+          git show $U:dm/gfx/nvn/nvn_mtl.m > /tmp/up.m; grep -nE "^static[^;]*(sib_|mdx_find_sib)" /tmp/up.m
+          echo ===KING_PV_INCLUDE===
+          grep -n "nvn_pv_mesh" dm/gfx/nvn/nvn_mtl.m
+          echo ===GAME_CAP===
+          grep -rn "DM_GAME_FPS_CAP" --exclude-dir=.git . | head -n 20
+          echo ===TESTS_DIR===
+          ls tests 2>/dev/null | head -n 40; ls dm/gfx/nvn/*test* 2>/dev/null
           exit 0
