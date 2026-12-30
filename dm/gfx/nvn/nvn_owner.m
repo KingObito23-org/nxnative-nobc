@@ -1474,3 +1474,7 @@ int own_check_locked(char *why, size_t n) {
     CFRelease(live); CFRelease(ghost); CFRelease(alias_held); CFRelease(alias_direct); CFRelease(pins); CFRelease(direct);
     return ok;
 }
+
+static char g_direct_view_key;
+void own_view_mark_direct(id view) { if (view) objc_setAssociatedObject(view, &g_direct_view_key, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+int own_view_is_direct(id view) { return view && objc_getAssociatedObject(view, &g_direct_view_key) != nil; }
