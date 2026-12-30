@@ -10,18 +10,21 @@ jobs:
         with:
           ref: no-bc
           fetch-depth: 0
-      - name: Restore King owner, add twin fields
+      - name: Add NvPkg twin fmt fields
         run: |
           git config user.name KingObito23
           git config user.email KingObito23@users.noreply.github.com
-          git checkout ccdda2e -- dm/gfx/nvn/nvn_owner.h dm/gfx/nvn/nvn_owner.m
-          grep -rn NvPkg dm/gfx/nvn/nvn_owner.h dm/gfx/nvn/nvn_owner.m | head -40
+          grep -n -A3 '@interface NvPkg' dm/gfx/nvn/nvn_mtl.m
+          grep -n 'twin' dm/gfx/nvn/nvn_mtl.m | head -40
           python3 - <<'PY'
-          import pathlib,re
-          for fn in ['dm/gfx/nvn/nvn_owner.h','dm/gfx/nvn/nvn_owner.m','dm/gfx/nvn/nvn_mtl.m']:
-           p=pathlib.Path(fn); s=p.read_text()
-           print(fn, 'twin' in s, 'NvPkg' in s)
+          import pathlib
+          p=pathlib.Path('dm/gfx/nvn/nvn_mtl.m'); s=p.read_text()
+          s=s.replace('tex, spare, view;','tex, spare, view, twin;',1)
+          s=s.replace('int sparse, vbase, part;','int fmt, sparse, vbase, part;',1)
+          p.write_text(s)
           PY
-          git add dm/gfx/nvn/nvn_owner.h dm/gfx/nvn/nvn_owner.m
-          git commit -m 'gfx/nvn: restore King owner files (8106f726 port fix)' || true
+          grep -n -A3 '@interface NvPkg' dm/gfx/nvn/nvn_mtl.m
+          git diff --stat
+          git add dm/gfx/nvn/nvn_mtl.m
+          git commit -m 'gfx/nvn: NvPkg twin/fmt fields for 8106f726 port'
           git push origin no-bc
