@@ -35179,6 +35179,16 @@ static inline int mdx_icb_ok_m(const p_multi_draw *m, uint32_t words) {
     if (m->itype == 0) return 0;
     return m->prim == 0 || m->prim == 1 || m->prim == 3 || m->prim == 4 || m->prim == 5;
 }
+static inline int mdi_icb_on(void) {
+    if (__builtin_expect(g_mdi_icb >= 0, 1)) return g_mdi_icb;
+    const char *e = getenv("DM_NVN_MDI_ICB");
+    g_mdi_icb = !(e && !strcmp(e, "0"));
+    if (!g_mdi_icb) MLOG("DM_NVN_MDI_ICB=0: OP_MULTI_DRAW uses per-draw indirect masking instead of GPU ICB (diagnostic)");
+    return g_mdi_icb;
+}
+static uint64_t mdx_run_multi_ex(const p_multi_draw *m, uint32_t lead_extra, int allow_icb) { return mdx_run_core(NULL, NULL, m, lead_extra, allow_icb); }
+static mdx_ent g_mdx[MDX_SLOTS]; static mdx_c0_ent g_mdx_c0[MDX_SLOTS]; static mdxr_ent g_mdxr[MDXR_SLOTS]; static int g_mdx_n, g_mdx_c0_n, g_mdxr_n; static uint64_t g_mdx_tag = 1, g_mdx_ep = ~0ull, g_mdx_sub, g_mdx_sparse, g_mdx_runs, g_mdx_splits, g_mdx_draws, g_mdx_fast, g_mdx_pre, g_mdx_icb_calls, g_mdx_icb_max, g_mdx_wr = ~0ull; static const uint8_t *g_mdx_stop;
+static mdx_ent g_mdx[MDX_SLOTS]; static mdx_c0_ent g_mdx_c0[MDX_SLOTS]; static mdxr_ent g_mdxr[MDXR_SLOTS]; static int g_mdx_n, g_mdx_c0_n, g_mdxr_n; static uint64_t g_mdx_tag = 1, g_mdx_ep = ~0ull, g_mdx_sub, g_mdx_sparse, g_mdx_runs, g_mdx_splits, g_mdx_draws, g_mdx_fast, g_mdx_pre, g_mdx_icb_calls, g_mdx_icb_max, g_mdx_wr = ~0ull; static const uint8_t *g_mdx_stop;
 static mdx_ent *mdx_slot(uint64_t ind, uint64_t cnt, uint32_t words, uint32_t i) {   // its entry in this tag, or the free slot for it; i: mdx_idx
     for (uint64_t h = ((ind ^ cnt * 0xD6E8FEB86659FD93ull ^ ((uint64_t)i << 32 | words) * 0xBF58476D1CE4E5B9ull) * 0x9E3779B97F4A7C15ull) >> 48;; h = (h + 1) & (MDX_SLOTS - 1)) { mdx_ent *e = &g_mdx[h]; if (e->tag != g_mdx_tag || (e->ind == ind && e->cnt == cnt && e->words == words && e->i == i)) return e; }
 }
@@ -35500,7 +35510,6 @@ static uint64_t mdx_run_core(const p_draw *dw, const p_draw_idx *di, const p_mul
             if (!q[k].sparse) continue;
             mdx_ent *e = q[k].e; void *mb; uint64_t mo, rg, cg = 0, pg_gpu = 0; uint32_t pg_off = 0, pg_cnt = 0;
             int no_cnt = (q[k].words & 8u) != 0u;
-            if (!mtl_gpu_addr(q[k].ind, 20, &mb, &mo, &rg) || (!no_cnt && !mtl_gpu_addr(q[k].cnt, 4, &mb, &mo, &cg)) || !sib_pages_for(q[k].ibuf, &pg_gpu, &pg_off, &pg_cnt)) { si++; continue; }
             uint64_t out_g = og + 48 * (uint64_t)si;
             if (e) { e->out = out_g; e->ib_gpu = sib->ib.gpuAddress; e->ib_len = sib->ib.length; }
             j[si++] = (sib_pjob){rg, cg, out_g, pg_gpu, sib->curs.gpuAddress, sib_disp_gpu, sib->jobs.gpuAddress, q[k].i, q[k].words, q[k].itype == 1 ? 2u : 4u, pg_off, pg_cnt};
@@ -35728,53 +35737,6 @@ static uint32_t quad_strip_cpu(const p_draw *dw, const p_draw_idx *di, uint64_t 
 #include "nvn_pv_mesh.inc"
 /* sparse indirect index buffer support backported from seedds/nxnative 2ea1b25 (PR #4613), dependency fc44931d1 */
 
-static int sib_pages_for(uint64_t addr, uint64_t *pg_gpu, uint32_t *pg_off, uint32_t *pg_cnt) {
-    uint64_t vg = nvn_sparse_gen();
-    if (!vg || !addr) return 0;
-    uint64_t pg = pool_gen_cur();
-    unsigned k = (unsigned)(((addr >> 12) * 0x9E3779B97F4A7C15ull) >> (64 - 4));
-    typeof(g_sib_maps[0]) *e = &g_sib_maps[k];
-    if (e->addr != addr || e->pool_gen != pg || e->sparse_gen != vg) {
-        uint64_t span = nvn_vpool_mapped_span(addr);
-        id<MTLBuffer> table = nil;
-        uint32_t count = 0;
-        if (span) {
-            const uint8_t **source = nvn_sparse_buffer_pages(addr, &span, 0);
-            if (source) {
-                uint64_t n = sp_pages_n(addr, span);
-                if (n <= UINT32_MAX) {
-                    count = (uint32_t)n;
-                    table = [g_dev newBufferWithLength:n * sizeof(uint64_t) options:MTLResourceStorageModeShared];
-                    if (!table) MDIE("sparse index page table of %llu pages", (unsigned long long)n);
-                    uint64_t *page = table.contents;
-                    for (uint64_t i = 0; i < n;) {
-                        if (!source[i]) { page[i++] = 0; continue; }
-                        uint64_t end = i + 1;
-                        while (end < n && (uintptr_t)source[end] == (uintptr_t)source[end - 1] + 0x1000) end++;
-                        void *buf; uint64_t off, gpu;
-                        if (mtl_gpu_addr((uintptr_t)source[i], (end - i) << 12, &buf, &off, &gpu)) {
-                            for (uint64_t j = i; j < end; j++) page[j] = gpu + ((j - i) << 12);
-                            i = end;
-                        } else {
-                            if (!mtl_gpu_addr((uintptr_t)source[i], 0x1000, &buf, &off, &page[i])) page[i] = 0;
-                            i++;
-                        }
-                    }
-                    res_add(table); res_commit();
-                }
-                free(source);
-            }
-        }
-        if (e->pages) defer_obj_release(e->pages);
-        e->addr = addr; e->span = span; e->pool_gen = pg; e->sparse_gen = vg;
-        e->page_cnt = count; e->pages = table;
-    }
-    if (!e->pages || !e->page_cnt) return 0;
-    *pg_gpu = e->pages.gpuAddress;
-    *pg_off = (uint32_t)(addr & 0xFFFu);
-    *pg_cnt = e->page_cnt;
-    return 1;
-}
    // pre-Apple10 LDTRAM per-vertex attributes: single-pass Metal 3 mesh fallback
 static int pv_mesh_drawing(void) { return g_pvm.on; }
 
