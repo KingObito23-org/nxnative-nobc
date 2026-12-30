@@ -1,0 +1,47 @@
+name: backport-sib-fps
+on:
+  push:
+    branches: [no-bc]
+    paths: ['.github/workflows/backport-sib-fps.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  port:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: no-bc
+          fetch-depth: 0
+      - name: diagnose
+        run: |
+          set +e
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          echo HEAD $(git rev-parse HEAD)
+          git remote add upstream https://github.com/seedds/nxnative.git
+          git fetch --no-tags upstream 2ea1b25b27c7bb306526580e04aab7674decb47a
+          echo ===UPSTREAM_STAT===
+          git show --stat --oneline 2ea1b25b27c7bb306526580e04aab7674decb47a | head -n 40
+          echo ===SIB_HISTORY===
+          git log --oneline -S sib_plan 2ea1b25b27c7bb306526580e04aab7674decb47a -- dm/gfx/nvn/nvn_pv_mesh.inc dm/gfx/nvn/nvn_mtl.m | head -n 30
+          echo ===KING_SIB===
+          grep -rn "sib_plan\|sib_copy\|mdx_find_sib" dm/gfx/nvn/ | head -n 40
+          echo ===FPS_FUNC===
+          grep -n -A 80 "fps_present_cap" dm/gfx/nvn/hle_nvn.c | head -n 140
+          echo ===FPS_CAP_REFS===
+          grep -rn "DM_GAME_FPS_CAP\|DM_FPS_TARGET\|DM_GAME_FPS_TARGET\|present.*interval\|PresentInterval" dm/ | head -n 80
+          echo ===BC_ALIAS_REFS===
+          grep -n "bc_alias\|bcp_\|DM_NVN_BC_ALIAS\|no_bc\|DM_NO_BC" dm/gfx/nvn/nvn_mtl.m | head -n 160
+          echo ===CHERRY_PICK===
+          git cherry-pick -n 2ea1b25b27c7bb306526580e04aab7674decb47a
+          echo cherry_exit=$?
+          git status --porcelain
+          echo ===CONFLICTS===
+          git diff --name-only --diff-filter=U
+          for f in $(git diff --name-only --diff-filter=U); do echo "---$f"; grep -n -A 12 -B 4 '^<<<<<<<' "$f" | head -n 160; done
+          echo ===DIFFSTAT===
+          git diff --stat
+          git cherry-pick --abort 2>/dev/null; git reset --hard HEAD
+          exit 0
