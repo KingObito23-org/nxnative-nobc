@@ -9,26 +9,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: no-bc
-          fetch-depth: 0
-      - name: Add own_view decls
+      - name: Audit alias
         run: |
-          git config user.name KingObito23
-          git config user.email KingObito23@users.noreply.github.com
-          git remote add up https://github.com/seedds/nxnative.git || true
-          git fetch up 8106f7268ec45dce23b629c92fe7b2a373325003
-          git show 8106f7268ec45dce23b629c92fe7b2a373325003:dm/gfx/nvn/nvn_owner.h > /tmp/up_owner.h
-          git show 8106f7268ec45dce23b629c92fe7b2a373325003:dm/gfx/nvn/nvn_owner.m > /tmp/up_owner.m
-          grep -n own_view /tmp/up_owner.h /tmp/up_owner.m dm/gfx/nvn/nvn_owner.h dm/gfx/nvn/nvn_owner.m || true
-          python3 - <<'PY'
-          import pathlib
-          up=pathlib.Path('/tmp/up_owner.h').read_text().splitlines()
-          decls=[l for l in up if 'own_view' in l and l.strip().endswith(';')]
-          p=pathlib.Path('dm/gfx/nvn/nvn_owner.h'); s=p.read_text()
-          for d in decls:
-           if d.strip() not in s: s+=d+'\n'
-          p.write_text(s)
-          print(decls)
-          PY
-          git add dm/gfx/nvn/nvn_owner.h
-          git commit -m 'gfx/nvn: own_view declarations for 8106f726 port' || true
-          git push origin no-bc
+          grep -n 'bcp_on\|bc_alias\|BC_ALIAS\|no_bc()' dm/gfx/nvn/nvn_mtl.m | head -n 200
+          echo ---BCP---
+          awk '/static int bcp_on/,/^}/' dm/gfx/nvn/nvn_mtl.m | head -n 80
+          echo ---COPY---
+          grep -n 'bc_alias_copy\|bcp_sync\|bcp_pair\|alias_sync' dm/gfx/nvn/nvn_mtl.m
