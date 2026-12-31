@@ -72,7 +72,7 @@ def entry(msl, e):
                     out.append(f'if ({fc}) {stmt}' if fc else stmt)
             return ' '.join(out)
     return (f'{e["attr"]}fragment {e["ret"]} {e["name"]}_a({params})\n{{\n    {e["ret"]} dm_r = dm_body_{e["name"]}({_ff(e)});\n'
-            f'    float dm_a = 1.0f; {alpha}\n    if (!dm_alpha_pass(dm_a, dm_alpha)) discard_fragment();\n    {_mag(cols)} return dm_r;\n}}\n')
+            f'    float dm_a = 1.0f; {alpha}\n    if (!dm_alpha_pass(dm_a, dm_alpha)) discard_fragment();\n    return dm_r;\n}}\n')
 
 
 def _ff(e):
