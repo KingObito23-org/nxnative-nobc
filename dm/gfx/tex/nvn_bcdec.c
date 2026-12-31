@@ -52,5 +52,5 @@ int nvn_bc_decode(uint32_t f, const uint8_t *src, size_t pitch, uint32_t w, uint
         block(f, b, tmp, 4 * bpp);   // blocks at the edge that are not a full 4×4: decode into a temporary block first, then copy the needed part
         for (uint32_t y = 0; y < ch; y++) memcpy(o + y * dpitch, tmp + y * 4 * bpp, cw * bpp);
     }
-    return 0;
+    /* DIAGNOSTIC colour map BC1 red BC3 green BC7 blue, alpha kept */     if (bpp == 4) { uint8_t r=255,g=0,b=255; if (f==0x41||f==0x42||f==0x45||f==0x46){r=255;g=0;b=0;} else if (f==0x44||f==0x48){r=0;g=255;b=0;} else if (f==0x4d||f==0x4e){r=0;g=0;b=255;} for (uint32_t y=0;y<h;y++) for (uint32_t x=0;x<w;x++){ uint8_t *p=dst+(size_t)y*dpitch+(size_t)x*4; p[0]=r; p[1]=g; p[2]=b; } } return 0;     return 0;
 }
