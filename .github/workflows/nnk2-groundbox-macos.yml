@@ -1,0 +1,91 @@
+name: Ni no Kuni II IPA (macOS Groundbox)
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: groundbox-macos
+    timeout-minutes: 180
+    env:
+      TITLE_ID: 0100BE7013E06000
+      OUTPUT_NAME: NiNoKuniII
+      GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+      GOOGLE_DRIVE_FOLDER_ID_NINOKUNI: ${{ secrets.GOOGLE_DRIVE_FOLDER_ID_NINOKUNI }}
+      PART_URLS: ${{ secrets.PART_URLS }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 11ad73e
+      - name: Stage NNK2 prepared archive from Drive
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .cm-tmp/prepared .cm-tmp/dl
+          python3 -m pip install -q --user google-auth requests || python3 -m pip install -q google-auth requests
+          python3 - <<'PY'
+          import os, json, pathlib
+          import requests
+          from google.oauth2 import service_account
+          from google.auth.transport.requests import Request
+          dl = pathlib.Path('.cm-tmp/dl'); dl.mkdir(parents=True, exist_ok=True)
+          part_urls = [u.strip() for u in os.environ.get('PART_URLS','').replace(',', '\n').splitlines() if u.strip().startswith('http')]
+          if part_urls:
+              for i,u in enumerate(part_urls):
+                  print('downloading part', i)
+                  with requests.get(u, stream=True, timeout=120) as r:
+                      r.raise_for_status()
+                      with open(dl/f'part{i:03d}', 'wb') as f:
+                          for c in r.iter_content(1<<20): f.write(c)
+          else:
+              info = json.loads(os.environ['GOOGLE_SERVICE_ACCOUNT_JSON'])
+              creds = service_account.Credentials.from_service_account_info(info, scopes=['https://www.googleapis.com/auth/drive.readonly'])
+              creds.refresh(Request())
+              h = {'Authorization': f'Bearer {creds.token}'}
+              folder = os.environ['GOOGLE_DRIVE_FOLDER_ID_NINOKUNI']
+              q = f"'{folder}' in parents and trashed=false"
+              r = requests.get('https://www.googleapis.com/drive/v3/files', headers=h, params={'q':q,'fields':'files(id,name,size,mimeType)','pageSize':'1000','supportsAllDrives':'true','includeItemsFromAllDrives':'true'}, timeout=60); r.raise_for_status()
+              files = sorted(r.json().get('files',[]), key=lambda x:x['name'])
+              print('drive files:', [(f['name'], f.get('size')) for f in files])
+              if not files: raise SystemExit('no files in NNK Drive folder')
+              for f in files:
+                  if f.get('mimeType')=='application/vnd.google-apps.folder': continue
+                  print('downloading', f['name'])
+                  with requests.get(f"https://www.googleapis.com/drive/v3/files/{f['id']}?alt=media&supportsAllDrives=true", headers=h, stream=True, timeout=120) as resp:
+                      resp.raise_for_status()
+                      with open(dl/f['name'], 'wb') as out:
+                          for c in resp.iter_content(1<<20): out.write(c)
+          print('downloaded:', [(p.name, p.stat().st_size) for p in sorted(dl.iterdir())])
+          PY
+          ls -la .cm-tmp/dl
+          # Extract / join prepared archive
+          cd .cm-tmp/dl
+          if ls *.tar.zst >/dev/null 2>&1; then for a in *.tar.zst; do tar --zstd -xf "$a" -C ../prepared; done;
+          elif ls *.tar.gz *.tgz >/dev/null 2>&1; then for a in *.tar.gz *.tgz; do tar -xzf "$a" -C ../prepared; done;
+          elif ls *.zip >/dev/null 2>&1; then for a in *.zip; do unzip -q -o "$a" -d ../prepared; done;
+          elif ls *.7z >/dev/null 2>&1; then for a in *.7z; do 7z x -y "$a" -o../prepared; done;
+          else cat $(ls | sort) > ../prepared.tar.zst && tar --zstd -xf ../prepared.tar.zst -C ../prepared || (cat $(ls | sort) > ../prepared.tar.gz && tar -xzf ../prepared.tar.gz -C ../prepared); fi
+          cd ../..
+          find .cm-tmp/prepared -maxdepth 4 -type d | head -n 50
+      - name: Build NiNoKuniII IPA + RomFS
+        shell: bash
+        run: |
+          set -euo pipefail
+          export DM_NO_BC_ASTC=0
+          GAME_DIR="$(find .cm-tmp/prepared -type d -name "$TITLE_ID" | head -n 1)"
+          if [ -z "$GAME_DIR" ]; then GAME_DIR="$(find .cm-tmp/prepared -type d -name stage | head -n 1)"; fi
+          echo "GAME_DIR=$GAME_DIR"
+          ls -la "$GAME_DIR" | head -n 50
+          bash dm/build_ipa.sh "$GAME_DIR" "$OUTPUT_NAME" 2>&1 | tee build.log || bash dm/tools/build_ipa.sh "$GAME_DIR" "$OUTPUT_NAME" 2>&1 | tee build.log
+          ls -la *.ipa *.zip 2>/dev/null || true
+          find . -maxdepth 3 \( -name '*.ipa' -o -name '*.ipa.zip' -o -name 'RomFS.img*' -o -name 'sha256.txt' -o -name 'dmsh_build.log' \) -print
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: NiNoKuniII-ipa
+          path: |
+            **/*.ipa
+            **/*.ipa.zip
+            **/RomFS.img*
+            **/sha256.txt
+            **/dmsh_build.log
+            build.log
+          if-no-files-found: warn
