@@ -35665,7 +35665,7 @@ static uint64_t mdx_run_core(const p_draw *dw, const p_draw_idx *di, const p_mul
     return 0;
 }
 static uint64_t mdx_run_ex(const p_draw *dw, const p_draw_idx *di, uint32_t lead_extra) { return mdx_run_core(dw, di, NULL, lead_extra); }
-static uint64_t mdx_run_multi(const p_multi_draw *m, uint32_t lead_extra) { return mdx_run_core(NULL, NULL, m, lead_extra); }
+static uint64_t mdx_run_multi(const p_multi_draw *m, uint32_t lead_extra) { return mdx_run_core(NULL, NULL, m, lead_extra, 0); }
 static uint64_t mdx_run(const p_draw *dw, const p_draw_idx *di) { return mdx_run_ex(dw, di, 0); }
 // A render pass about to open for a draw that is not such a multi-draw: the multi-draws after it (up to the next write, as mdx_run scans) are copied now, before the pass, so that none of
 // them opens the copy inside the pass and splits it. Mario Kart World's scene passes (2048x1152, colour and depth loaded again: 20 MB) were split this way at every frame. Once per epoch
