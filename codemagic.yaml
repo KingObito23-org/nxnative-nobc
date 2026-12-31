@@ -483,7 +483,10 @@ workflows:
           xcodebuild -downloadComponent MetalToolchain
           brew install xcodegen glslang
           python3 -m pip install -q lz4 capstone fontTools zbic backports.zstd
-          python3 scripts/build_ipa_from_nsp.py .cm-tmp/game -k "$HOME/.switch/prod.keys" --romfs separate
+          echo DM_NO_BC_ASTC=0 > .cm-tmp/nnk-env.txt
+          echo DM_NO_BC_CPU=bc1-3 >> .cm-tmp/nnk-env.txt
+          
+          python3 scripts/build_ipa_from_nsp.py .cm-tmp/game -k "$HOME/.switch/prod.keys" --romfs separate --env-file .cm-tmp/nnk-env.txt
           
     artifacts:
       - .cm-tmp/game/*.ipa
