@@ -60,5 +60,17 @@ def entry(msl, e):
     read = lambda ty, nm: f'as_type<float>(dm_r.{nm}.w)' if ty in ('uint4', 'int4') else f'float(dm_r.{nm}.w)'
     alpha = ' '.join(f'if ({fc}) dm_a = {read(ty, nm)};' if fc else f'dm_a = {read(ty, nm)};' for ty, nm, fc in cols)
     params = ', '.join(e['params'] + [f'constant dm_alpha_state& dm_alpha [[buffer({dmsh_abi.ALPHA_BUFFER})]]'])
-    return (f'{e["attr"]}fragment {e["ret"]} {e["name"]}_a({params})\n{{\n    {e["ret"]} dm_r = dm_body_{e["name"]}({e["args"]});\n'
+    return (f'{e["attr"]}fragment {e["ret"]} {e["name"]}_a({params})\n{{\n    {e["ret"]} dm_r = dm_body_{e["name"]}({_ff(e)});\n'
             f'    float dm_a = 1.0f; {alpha}\n    if (!dm_alpha_pass(dm_a, dm_alpha)) discard_fragment();\n    return dm_r;\n}}\n')
+
+
+def _ff(e):
+    # Two-sided foliage: NVN/Metal winding is flipped by the Y-flip, so a
+    # shader's [[front_facing]] is inverted; pass its negation to the body
+    # so back-face normals are flipped for lighting (black foliage fix).
+    args = e['args']
+    for p in e['params']:
+        m = re.search(r'(\w+)\s*\[\[front_facing\]\]', p)
+        if m:
+            args = re.sub(r'\b' + m.group(1) + r'\b', '(!' + m.group(1) + ')', args)
+    return args
