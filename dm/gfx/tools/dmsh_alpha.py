@@ -60,17 +60,6 @@ def entry(msl, e):
     read = lambda ty, nm: f'as_type<float>(dm_r.{nm}.w)' if ty in ('uint4', 'int4') else f'float(dm_r.{nm}.w)'
     alpha = ' '.join(f'if ({fc}) dm_a = {read(ty, nm)};' if fc else f'dm_a = {read(ty, nm)};' for ty, nm, fc in cols)
     params = ', '.join(e['params'] + [f'constant dm_alpha_state& dm_alpha [[buffer({dmsh_abi.ALPHA_BUFFER})]]'])
-
-
-        def _mag(cols):
-            # DIAGNOSTIC (magenta test): force alpha-tested colour 0 to magenta,
-            # keeping alpha, to separate alpha-path from lighting/texture RGB.
-            out = []
-            for ty, nm, fc in cols:
-                if ty in ('float4', 'half4'):
-                    stmt = f'dm_r.{nm}.xyz = {ty[:-1]}3(1, 0, 1);'
-                    out.append(f'if ({fc}) {stmt}' if fc else stmt)
-            return ' '.join(out)
     return (f'{e["attr"]}fragment {e["ret"]} {e["name"]}_a({params})\n{{\n    {e["ret"]} dm_r = dm_body_{e["name"]}({_ff(e)});\n'
             f'    float dm_a = 1.0f; {alpha}\n    if (!dm_alpha_pass(dm_a, dm_alpha)) discard_fragment();\n    return dm_r;\n}}\n')
 
