@@ -13274,7 +13274,7 @@ static void ua_prepare_shader(NvShader *sh, int st); static void ua_prepare_prog
 // continuation. An op outside unb_keeps ends the pass first. The old attachments and queued mesh draws are finalized before the empty binding takes effect, including when the pass ends
 // for a reason other than SET_RT
 static int g_unb; static p_set_rt g_unb_rt; static uint64_t g_unb_n;
-static int unb_on(void) { static long bcp_sync_n = 0; bcp_sync_n++; if (bcp_sync_n <= 8 || bcp_sync_n % 256 == 0) LOG("[bcp] alias sync count=%ld fmt=%d %dx%d alphaSkip=%d on=%d\n", bcp_sync_n, t->d.format, t->d.width, t->d.height, bcp_skip_alpha(t), bcp_on()); static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_UNBIND_DEFER"); v = !(e && !strcmp(e, "0")); if (!v) MLOG("DM_NVN_UNBIND_DEFER=0: unbinding the targets ends the pass"); } return v; }
+static int unb_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_UNBIND_DEFER"); v = !(e && !strcmp(e, "0")); if (!v) MLOG("DM_NVN_UNBIND_DEFER=0: unbinding the targets ends the pass"); } return v; }
 static inline void rp_state_reset(void) {
     g_enc = nil;
     g_ad_pd = nil;
@@ -39021,7 +39021,7 @@ static int bcp_before(const tex_t *t, id<MTLTexture> mt, tex_t *o) {
 }
 // After a GPU write of side t: the written blocks of its level `level` go into the other side's level of the same number. r: the written region in t's own texels (blocks of an
 // uncompressed side, pixels of a compressed one), starting at face `first`; NULL for the whole level across all faces
-static void bcp_after_to(const tex_t *t, const tex_t *op, unsigned level, unsigned first, const NVNcopyRegion *r) {
+static void bcp_after_to(const tex_t *t, const tex_t *op, unsigned level, unsigned first, const NVNcopyRegion *r) { static long bcp_sync_n = 0; bcp_sync_n++; if (bcp_sync_n <= 8 || bcp_sync_n % 256 == 0) LOG("[bcp] bcp_after_to count=%ld fmt=%d opFmt=%d %dx%d level=%u on=%d log_only=%d\n", bcp_sync_n, t->d.format, op ? op->d.format : -1, t->d.width, t->d.height, level, bcp_on(), bcp_log_only());
     tex_t o = *op;
     id<MTLTexture> m = bcp_have(t); if (!m) return;
     int to_bc = bcp_kind(&o) < 0;
@@ -39381,7 +39381,7 @@ static void ua_stamp_set(id<MTLTexture> rm, const void *mem, uint64_t gen) {
 enum { UA_PEND = 64 };
 typedef struct { tex_t t; uint64_t bar; uint8_t from_rt, cleared, zero_clear; } ua_pend_ent;
 static ua_pend_ent g_ua_pend[UA_PEND];
-static void ua_sync_tex(const tex_t *r, id<MTLTexture> rm0, const ua_entry *w0, int reason) {
+static void ua_sync_tex(const tex_t *r, id<MTLTexture> rm0, const ua_entry *w0, int reason) { static long ua_sync_n = 0; ua_sync_n++; if (ua_sync_n <= 8 || ua_sync_n % 256 == 0) LOG("[bcp] ua_sync_tex count=%ld fmt=%d %dx%d reason=%d on=%d log_only=%d\n", ua_sync_n, r->d.format, r->d.width, r->d.height, reason, bcp_on(), bcp_log_only());
     if (bcp_log_only()) { bcp_log_write(__func__, -1); return; } if (!bcp_on() || !rm0 || !w0 || !g_cb) return;
     // Snapshot *w0 before any rp_end() / ua_drain_drops(), which can free or mutate g_ua_wr entries.
     ua_entry w = *w0;
