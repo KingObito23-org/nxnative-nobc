@@ -35428,53 +35428,6 @@ static struct {
     uint32_t page_cnt;
     __strong id<MTLBuffer> pages;
 } g_sib_maps[SIB_MAPS];
-static int sib_pages_for(uint64_t addr, uint64_t *pg_gpu, uint32_t *pg_off, uint32_t *pg_cnt) {
-    uint64_t vg = nvn_sparse_gen();
-    if (!vg || !addr) return 0;
-    uint64_t pg = pool_gen_cur();
-    unsigned k = (unsigned)(((addr >> 12) * 0x9E3779B97F4A7C15ull) >> (64 - 4));
-    typeof(g_sib_maps[0]) *e = &g_sib_maps[k];
-    if (e->addr != addr || e->pool_gen != pg || e->sparse_gen != vg) {
-        uint64_t span = nvn_vpool_mapped_span(addr);
-        id<MTLBuffer> table = nil;
-        uint32_t count = 0;
-        if (span) {
-            const uint8_t **source = nvn_sparse_buffer_pages(addr, &span, 0);
-            if (source) {
-                uint64_t n = sp_pages_n(addr, span);
-                if (n <= UINT32_MAX) {
-                    count = (uint32_t)n;
-                    table = [g_dev newBufferWithLength:n * sizeof(uint64_t) options:MTLResourceStorageModeShared];
-                    if (!table) MDIE("sparse index page table of %llu pages", (unsigned long long)n);
-                    uint64_t *page = table.contents;
-                    for (uint64_t i = 0; i < n;) {
-                        if (!source[i]) { page[i++] = 0; continue; }
-                        uint64_t end = i + 1;
-                        while (end < n && (uintptr_t)source[end] == (uintptr_t)source[end - 1] + 0x1000) end++;
-                        void *buf; uint64_t off, gpu;
-                        if (mtl_gpu_addr((uintptr_t)source[i], (end - i) << 12, &buf, &off, &gpu)) {
-                            for (uint64_t j = i; j < end; j++) page[j] = gpu + ((j - i) << 12);
-                            i = end;
-                        } else {
-                            if (!mtl_gpu_addr((uintptr_t)source[i], 0x1000, &buf, &off, &page[i])) page[i] = 0;
-                            i++;
-                        }
-                    }
-                    res_add(table); res_commit();
-                }
-                free(source);
-            }
-        }
-        if (e->pages) defer_obj_release(e->pages);
-        e->addr = addr; e->span = span; e->pool_gen = pg; e->sparse_gen = vg;
-        e->page_cnt = count; e->pages = table;
-    }
-    if (!e->pages || !e->page_cnt) return 0;
-    *pg_gpu = e->pages.gpuAddress;
-    *pg_off = (uint32_t)(addr & 0xFFFu);
-    *pg_cnt = e->page_cnt;
-    return 1;
-}
 static mdx_ent *mdx_slot_ib(uint64_t ind, uint64_t cnt, uint32_t words, uint32_t i, uint64_t ibuf, uint8_t itype) {   // its entry in this tag, or the free slot for it; i: mdx_idx
     uint64_t key_ib = ibuf ? (ibuf ^ ((uint64_t)itype << 56)) : 0;
     for (uint64_t h = ((ind ^ cnt * 0xD6E8FEB86659FD93ull ^ ((uint64_t)i << 32 | words) * 0xBF58476D1CE4E5B9ull ^ key_ib * 0x94D049BB133111EBull) * 0x9E3779B97F4A7C15ull) >> 48;; h = (h + 1) & (MDX_SLOTS - 1)) {
