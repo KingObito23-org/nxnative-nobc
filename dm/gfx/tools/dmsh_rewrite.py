@@ -1483,8 +1483,8 @@ BLEND_ZERO = '''struct dm_blend_state { uint zero; uint round; };   // see dmsh_
 static inline __attribute__((always_inline)) float4 dm_bz(float4 c, uint m)
 {
     m &= %du;
-    if (!((m == 1u && c.w == 0.0f) || (m == 2u && c.w == 1.0f))) return c;
-    return float4(select(c.xyz, float3(0.0f), (as_type<uint3>(c.xyz) & uint3(0x7f800000u)) == uint3(0x7f800000u)), c.w);   // NaN or Inf by its bits: fast math may assume there is none
+    c.xyz = select(c.xyz, float3(0.0f), (as_type<uint3>(c.xyz) & uint3(0x7f800000u)) == uint3(0x7f800000u));
+    return c;   // NaN or Inf by its bits: fast math may assume there is none
 }
 static inline __attribute__((always_inline)) float4 dm_rop(float4 c, uint m)
 {
@@ -1506,7 +1506,7 @@ static inline __attribute__((always_inline)) void dm_blend0(thread main0_out& dm
 {
     uint m = (is_function_constant_defined(dm_bz_fc) && !(dm_bz_fc & %#xu)) ? dm_bz_fc : dm_s.zero;
     uint r = (is_function_constant_defined(dm_rop_fc) && !(dm_rop_fc & %#xu)) ? dm_rop_fc : dm_s.round;
-    if ((m | r) == 0u) return;
+    
 %s}
 '''
 BLEND_ZERO_PARAM = f'constant dm_blend_state& dm_blend [[buffer({abi.BLEND_BUFFER})]]'
