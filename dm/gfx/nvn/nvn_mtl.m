@@ -35564,7 +35564,7 @@ static uint64_t mdx_run_core(const p_draw *dw, const p_draw_idx *di, const p_mul
                 uint32_t flags = indexed ? 1u : 0u;
                 if (indexed) {
                     if (rq[k].sparse) {
-                        if (!sib || !sib_pages_for(rq[k].ibuf, &pg_gpu, &pg_off, &pg_cnt)) continue;
+                        if (!sib || !sib_pages_for(rq[k].ibuf, &pg_gpu, &pg_off, &pg_cnt, rq[k].ib_len)) continue;
                         ib_gpu = sib->ib.gpuAddress;
                         ib_len = sib->ib.length;
                         flags |= 2u;
@@ -35616,7 +35616,7 @@ static uint64_t mdx_run_core(const p_draw *dw, const p_draw_idx *di, const p_mul
             uint64_t rg = lg + (rq[k].ind - rq[k].lo);
             if (rq[k].sparse && sib) {
                 uint64_t pg_gpu = 0; uint32_t pg_off = 0, pg_cnt = 0;
-                if (!sib_pages_for(rq[k].ibuf, &pg_gpu, &pg_off, &pg_cnt)) continue;
+                if (!sib_pages_for(rq[k].ibuf, &pg_gpu, &pg_off, &pg_cnt, rq[k].ib_len)) continue;
                 id<MTLBuffer> ab; size_t ao = arena_alloc(96 + (size_t)rq[k].max_n * 48, &ab);
                 uint64_t og = ab.gpuAddress + ao + 96;
                 sib_prjob rj = {rg, cg, og, pg_gpu, sib->curs.gpuAddress, sib_disp_gpu, sib->jobs.gpuAddress, rq[k].stride, rq[k].max_n, rq[k].words, rq[k].itype == 1 ? 2u : 4u, pg_off, pg_cnt};
