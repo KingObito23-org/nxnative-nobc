@@ -34850,448 +34850,13 @@ static __unsafe_unretained id<MTLIndirectCommandBuffer> g_mdx_icb;   // active G
 static uint64_t g_mdx_icb_range_gpu;      // GPU address of MTLIndirectCommandBufferExecutionRange for g_mdx_icb
 static int g_mdx_icb_reject;              // set by draw_body if an unexpected non-ICB draw mode is entered; draw_multi falls back to mdx_mask_range
 static inline int mdi_icb_on(void);
-static uint64_t mdx_run_core(const p_draw *dw, const p_draw_idx *di, const p_multi_draw *lead_m, uint32_t lead_extra, int allow_icb) {
-    static id<MTLComputePipelineState> ps, ps_range, ps_sib, ps_sib_range, ps_sib_copy, ps_icb_plan, ps_icb_enc; static id<MTL4ArgumentTable> at; static int failed;
-    if (failed) return 0;
-    if (!at) { NSError *e = nil; id<MTLLibrary> lib = host_lib("mdx", &e);
-        id<MTLFunction> f = [lib newFunctionWithName:@"mdx_mask"];
-        id<MTLFunction> fr = [lib newFunctionWithName:@"mdx_mask_range"];
-        id<MTLFunction> fs = [lib newFunctionWithName:@"sib_plan"];
-        id<MTLFunction> fsr = [lib newFunctionWithName:@"sib_plan_range"];
-        id<MTLFunction> fsc = [lib newFunctionWithName:@"sib_copy"];
-        id<MTLFunction> fip = [lib newFunctionWithName:@"icb_plan"];
-        id<MTLFunction> fie = [lib newFunctionWithName:@"icb_encode"];
-        ps = f ? dev_cps(f, &e) : nil;
-        ps_range = fr ? dev_cps(fr, &e) : nil;
-        ps_sib = fs ? dev_cps(fs, &e) : nil;
-        ps_sib_range = fsr ? dev_cps(fsr, &e) : nil;
-        ps_sib_copy = fsc ? dev_cps(fsc, &e) : nil;
-        ps_icb_plan = fip ? dev_cps(fip, &e) : nil;
-        ps_icb_enc = fie ? dev_cps(fie, &e) : nil;
-        MTL4ArgumentTableDescriptor *ad = [MTL4ArgumentTableDescriptor new]; ad.maxBufferBindCount = 1; at = (ps && ps_range && ps_sib && ps_sib_range && ps_sib_copy && ps_icb_plan && ps_icb_enc) ? rec_table([g_dev newArgumentTableWithDescriptor:ad error:&e]) : nil;
-        if (!at) { failed = 1; MLOG("[RED] indirect-count multi-draw masking: cannot create the compute pipeline %s (those draws wait for the GPU)", e.localizedDescription.UTF8String); return 0; } }
-    if (!mdx_live() || g_mdx_n > MDX_SLOTS / 4 || g_mdx_c0_n > MDX_SLOTS / 4 || g_mdxr_n >= MDXR_SLOTS) {
-        g_mdx_tag++; g_mdx_n = 0; g_mdx_c0_n = 0; g_mdxr_n = 0; g_mdx_ep = g_mdx_epoch; g_mdx_sub = g_sub_serial; g_mdx_sparse = nvn_sparse_gen(); g_mdx_wr = ~0ull;
-        mdx_rng_reset(); g_mdx_stop = NULL;
-    }
-    int had_prior = g_mdx_n || g_mdx_c0_n || g_mdxr_n;
-    enum { QMAX = MDX_SLOTS / 4 };
-    static struct { mdx_ent *e; mdx_c0_ent *c0; uint64_t ind, cnt, iblo, cblo, site, ibuf; uint32_t i, words; uint8_t itype, sparse; } q[QMAX]; int nq = 0;
-    struct { mdxr_ent *e; uint64_t ind, lo, cnt, span, iblo, cblo, ibuf; int64_t stride; uint32_t max_n, words; uint8_t itype, prim, sparse, use_icb; } rq[MDXR_SLOTS]; int nrq = 0;
-    uint64_t lo = UINT64_MAX, hi = 0; int unk = 0;   // sparse-backing hull of q[] and rq[], for OP_UPDATE_UB checks
-    #define MDX_HULL(BLO, BYTES) do { if (!(BLO) || (BYTES) > UINT64_MAX - (BLO)) unk = 1; else { if ((BLO) < lo) lo = (BLO); if ((BLO) + (BYTES) > hi) hi = (BLO) + (BYTES); } } while (0)
-    #define MDX_TAKE_IB(IND, CNT, I, W, IBUF, ITYPE, SP) do { uint32_t i_ = mdx_idx((W), (uint32_t)(I)); uint64_t kb_ = (SP) ? (IBUF) : 0; uint8_t kt_ = (SP) ? (uint8_t)(ITYPE) : 0; mdx_ent *e_ = mdx_slot_ib((IND), (CNT), (W), i_, kb_, kt_); if (e_->tag != g_mdx_tag && nq < QMAX) { *e_ = (mdx_ent){(IND), (CNT), 0, g_mdx_tag, kb_, 0, 0, (W), i_, kt_}; g_mdx_n++; \
-        uint32_t bw_ = (W) & 7u; uint64_t ilen_ = 4ull * (bw_ ? bw_ : 2u); int has_cnt_ = bw_ >= 4u && !((W) & 8u); \
-        uint64_t iblo_ = nvn_sparse_backing_span((IND), ilen_), cblo_ = has_cnt_ ? nvn_sparse_backing_span((CNT), 4) : 0; \
-        q[nq].e = e_; q[nq].c0 = NULL; q[nq].ind = (IND); q[nq].cnt = (CNT); q[nq].iblo = iblo_; q[nq].cblo = cblo_; q[nq].site = 0; q[nq].ibuf = kb_; q[nq].itype = kt_; q[nq].sparse = (uint8_t)(SP); q[nq].i = (uint32_t)(I); q[nq++].words = (W); \
-        MDX_HULL(iblo_, ilen_); if (has_cnt_) MDX_HULL(cblo_, 4); } } while (0)
-    #define MDX_TAKE(IND, CNT, I, W) MDX_TAKE_IB((IND), (CNT), (I), (W), 0, 0, 0)
-    #define MDX_TAKE_3D(IND, SITE) do { mdx_ent *e_ = mdx_slot((IND), (IND) + 1, 3u, 0); mdx_c0_ent *c0_ = (IND) ? mdx_c0_slot((IND), (SITE)) : NULL; \
-        int need_e = e_->tag != g_mdx_tag, need_c = c0_ && c0_->tag != g_mdx_tag; \
-        if ((need_e || need_c) && nq < QMAX) { \
-            if (need_e) { *e_ = (mdx_ent){(IND), (IND) + 1, 0, g_mdx_tag, 0, 0, 0, 3u, 0, 0}; g_mdx_n++; } \
-            if (need_c) { *c0_ = (mdx_c0_ent){(IND), (SITE), 0, g_mdx_tag, NULL, NULL}; g_mdx_c0_n++; } \
-            uint64_t iblo_ = nvn_sparse_backing_span((IND), 12); \
-            q[nq].e = need_e ? e_ : NULL; q[nq].c0 = need_c ? c0_ : NULL; q[nq].ind = (IND); q[nq].cnt = (IND) + 1; q[nq].iblo = iblo_; q[nq].cblo = 0; q[nq].site = (SITE); q[nq].ibuf = 0; q[nq].itype = 0; q[nq].sparse = 0; \
-            q[nq].i = DMSH_MESH_GRID; q[nq++].words = 3u; MDX_HULL(iblo_, 12); } } while (0)
-    #define MDXR_TAKE(M, W, ICB_ALLOW) do { int64_t st_ = (M)->stride; uint32_t mn_ = (uint32_t)(M)->max, bw_ = (W) & 7u; \
-        int sp_ib_ = (M)->itype >= 1 && ib_is_sparse((M)->ibuf); \
-        uint8_t ui_ = ((ICB_ALLOW) && mdx_icb_ok_m((M), (W))) ? 1 : 0; \
-        uint64_t kb_ = (sp_ib_ || (ui_ && (M)->itype >= 1)) ? (M)->ibuf : 0; \
-        uint8_t kt_ = (sp_ib_ || (ui_ && (M)->itype >= 1)) ? (uint8_t)(M)->itype : 0; \
-        uint8_t pr_ = ui_ ? (uint8_t)(M)->prim : 0; \
-        uint64_t rlo_ = 0, sp_ = 0; \
-        int dup_ = !mdx_multi_span((M)->ind, st_, mn_, 4ull * bw_, &rlo_, &sp_); \
-        for (int rk_ = 0; !dup_ && rk_ < g_mdxr_n; rk_++) if (g_mdxr[rk_].tag == g_mdx_tag && g_mdxr[rk_].ind == (M)->ind && g_mdxr[rk_].cnt == (M)->cnt && g_mdxr[rk_].stride == st_ && g_mdxr[rk_].max_n == mn_ && g_mdxr[rk_].words == (W) && g_mdxr[rk_].ibuf == kb_ && g_mdxr[rk_].itype == kt_ && g_mdxr[rk_].prim == pr_ && g_mdxr[rk_].use_icb == ui_) { dup_ = 1; break; } \
-        if (!dup_ && g_mdxr_n < MDXR_SLOTS && nrq < MDXR_SLOTS) { \
-            uint64_t iblo_ = nvn_sparse_backing_span(rlo_, sp_), cblo_ = nvn_sparse_backing_span((M)->cnt, 4); \
-            mdxr_ent *re_ = &g_mdxr[g_mdxr_n++]; *re_ = (mdxr_ent){(M)->ind, (M)->cnt, 0, g_mdx_tag, kb_, 0, 0, 0, NULL, st_, mn_, (W), kt_, pr_, ui_}; \
-            rq[nrq].e = re_; rq[nrq].ind = (M)->ind; rq[nrq].lo = rlo_; rq[nrq].cnt = (M)->cnt; rq[nrq].span = sp_; rq[nrq].iblo = iblo_; rq[nrq].cblo = cblo_; rq[nrq].ibuf = kb_; rq[nrq].itype = kt_; rq[nrq].prim = pr_; rq[nrq].sparse = (uint8_t)sp_ib_; rq[nrq].use_icb = ui_; rq[nrq].stride = st_; rq[nrq].max_n = mn_; rq[nrq++].words = (W); \
-            MDX_HULL(iblo_, sp_); MDX_HULL(cblo_, 4); \
-        } } while (0)
-    if (lead_m) MDXR_TAKE(lead_m, (lead_m->itype < 0 ? 4u : 5u) | lead_extra, allow_icb);
-    else if (dw && dw->prim == DM_PRIM_MESH_TASKS) MDX_TAKE(dw->ind, dw->ind, DMSH_MESH_GRID, 0);
-    else if (dw && dw->prim == DM_PRIM_MESH_TASKS_3D) MDX_TAKE_3D(dw->ind, g_exec_cur ? mdx_site(g_exec_cur, g_ret, g_ret_n) : 0);
-    else if (dw) MDX_TAKE(dw->ind, dw->mdi_cnt ? dw->mdi_cnt : dw->ind, dw->mdi_i, 4u | lead_extra);
-    else if (di) {
-        int sp_ib = di->itype >= 1 && ib_is_sparse(di->ibuf);
-        uint32_t w = 5u | lead_extra | (di->mdi_cnt ? 0u : 8u);
-        MDX_TAKE_IB(di->ind, di->mdi_cnt ? di->mdi_cnt : di->ind, di->mdi_i, w, di->ibuf, di->itype, sp_ib);   // words 0 / 3: 1D / 3D indirect mesh draw; high bits: pre-Apple10 pv_mesh
-    }
-    int lead_has_q = !lead_m && (dw || di) && nq > 0;
-    int lead_has_rq = lead_m && nrq > 0;
-    if (g_mdx_range && (dw || di)) {
-        const p_multi_draw *m = g_mdx_range;
-        int sp_r = di && di->itype >= 1 && ib_is_sparse(di->ibuf);   // pv_mdx_next / mdx_next look copies up by index buffer
-        for (int i = (dw ? dw->mdi_i : di->mdi_i) + 1; i < m->max && nq < QMAX; i++) {
-            uint64_t ind = m->ind + (uint64_t)i * (uint64_t)m->stride;
-            MDX_TAKE_IB(ind, m->cnt, i, (dw ? 4u : 5u) | lead_extra, di ? di->ibuf : 0, di ? di->itype : 0, sp_r);
-        }
-    } else if (g_exec_next && g_ret_n <= 8) {   // later draws in replay order (current list → callers → the rest of this submission)
-        op_cursor cur = {.p = g_exec_next, .ret_n = g_ret_n, .pass_multi = 1}; memcpy(cur.ret, g_ret, sizeof(*g_ret) * (size_t)g_ret_n);
-        const uint8_t *p; op_hdr h; const void *a;
-        int track_pv = !pv_hw(); const prog_t *sp[5]; if (track_pv) memcpy(sp, S.bst, sizeof sp);
-        struct { uint64_t lo, hi; const uint8_t *p; } ub[64]; int nub = 0;   // OP_UPDATE_UB ranges seen ahead: never pre-mask a later draw whose record or count they overwrite
-        #define MDX_UB_HIT(ADDR, BYTES, STOP_OUT) ({ int hit_ = 0; if (nub) { \
-            uint64_t blo_ = nvn_sparse_backing_span((ADDR), (BYTES)); \
-            if (!blo_ || (BYTES) > UINT64_MAX - blo_) { hit_ = 1; *(STOP_OUT) = ub[0].p; } \
-            else for (int u_ = 0; u_ < nub; u_++) if (blo_ < ub[u_].hi && ub[u_].lo < blo_ + (BYTES)) { hit_ = 1; *(STOP_OUT) = ub[u_].p; break; } \
-        } hit_; })
-        for (int guard = 0; guard < 200000 && nq < QMAX && nrq < MDXR_SLOTS && op_next(&cur, &p, &h, &a); guard++) {
-            if (h.op == OP_DISPATCH) { if (csh_has(p)) continue; break; }
-            if (h.op == OP_RT_DISPATCH || h.op == OP_AS_BUILD || h.op == OP_AS_COPY || h.op == OP_COPY_B2B || h.op == OP_CLEAR_BUF || h.op == OP_COPY_T2B || h.op == OP_TF_STATE) break;
-            if (track_pv && h.op == OP_RAST_DISCARD) break;
-            if (track_pv && h.op == OP_BIND_PROGRAM) {
-                const p_bind_program *b = a; int gb = gfx_stage_bits(b->stages);
-                if (b->prog && (gb & 1)) { uint8_t m = prog_stage_mask(b->prog); if ((m & 0x1e) && !(m & (1u | PROG_ST_MESH | PROG_ST_UNKNOWN))) gb &= ~1; }
-                for (int st = 0; st < 5; st++) if (gb >> st & 1) sp[st] = b->prog;
-                continue;
-            }
-            if (h.op == OP_UPDATE_UB) {
-                uint64_t d, n;
-                if (h.size < 24) { g_mdx_stop = p; break; }
-                memcpy(&d, a, 8); memcpy(&n, (const uint8_t *)a + 8, 8);
-                if (!n) continue;
-                uint64_t blo = nvn_sparse_backing_span(d, n);
-                if (!blo || n > UINT64_MAX - blo) { g_mdx_stop = p; break; }
-                uint64_t bhi = blo + n;
-                int hit = unk && (nq || nrq);
-                for (int k = 0; !hit && blo < hi && lo < bhi && k < nq; k++) {
-                    uint32_t bw = q[k].words & 7u; uint64_t ilen = 4ull * (bw ? bw : 2u); int hc = bw >= 4u && !(q[k].words & 8u);
-                    hit = !q[k].iblo || (blo < q[k].iblo + ilen && q[k].iblo < bhi) || (hc && (!q[k].cblo || (blo < q[k].cblo + 4 && q[k].cblo < bhi)));
-                }
-                for (int k = 0; !hit && blo < hi && lo < bhi && k < nrq; k++) {
-                    hit = !rq[k].iblo || !rq[k].cblo || (blo < rq[k].iblo + rq[k].span && rq[k].iblo < bhi) || (blo < rq[k].cblo + 4 && rq[k].cblo < bhi);
-                }
-                if (hit) { g_mdx_stop = p; break; }
-                int merged = 0;
-                for (int u = 0; u < nub; u++) if (blo == ub[u].lo && bhi == ub[u].hi) { ub[u].p = p; merged = 1; break; }
-                if (!merged) {
-                    if (nub == (int)(sizeof ub / sizeof ub[0])) { g_mdx_stop = p; break; }
-                    ub[nub++] = (typeof(ub[0])){blo, bhi, p};
-                }
-                continue;
-            }
-            if (h.op == OP_MULTI_DRAW) {
-                const p_multi_draw *m = a;
-                if (mdx_wanted_multi(m)) {
-                    uint32_t bw = m->itype < 0 ? 4u : 5u, pe = 0;
-                    if (track_pv) {
-                        p_draw arr = {.prim = m->prim, .instances = 1, .ind = m->ind, .mdi_cnt = m->cnt};
-                        p_draw_idx idx = {.prim = m->prim, .itype = m->itype, .instances = 1, .ibuf = m->ibuf, .ind = m->ind, .mdi_cnt = m->cnt};
-                        pe = m->itype < 0 ? pv_mdx_extra_bst(sp, &arr, NULL) : pv_mdx_extra_bst(sp, NULL, &idx);
-                    }
-                    uint64_t rlo, spn;
-                    if (mdx_multi_span(m->ind, m->stride, (uint32_t)m->max, 4ull * bw, &rlo, &spn)) {
-                        const uint8_t *st = NULL;
-                        if (MDX_UB_HIT(rlo, spn, &st) || MDX_UB_HIT(m->cnt, 4, &st)) { g_mdx_stop = st; break; }
-                        MDXR_TAKE(m, bw | pe, !pe);
-                    }
-                }
-                continue;
-            }
-            p_draw dt; p_draw_idx it; const p_draw *d = h.op == OP_DRAW ? draw_rec(a, h.size, &dt) : NULL; const p_draw_idx *x = h.op == OP_DRAW_IDX ? draw_idx_rec(a, h.size, &it) : NULL;
-            const uint8_t *st = NULL;
-            if (d && d->prim == DM_PRIM_MESH_TASKS && d->ind) {
-                if (MDX_UB_HIT(d->ind, 8, &st)) { g_mdx_stop = st; break; }
-                MDX_TAKE(d->ind, d->ind, DMSH_MESH_GRID, 0);
-            } else if (d && d->prim == DM_PRIM_MESH_TASKS_3D && d->ind) {
-                if (MDX_UB_HIT(d->ind, 12, &st)) { g_mdx_stop = st; break; }
-                MDX_TAKE_3D(d->ind, mdx_site(p, cur.ret, cur.ret_n));
-            } else if (d && d->ind) {
-                uint32_t pe = track_pv ? pv_mdx_extra_bst(sp, d, NULL) : 0;
-                if (pe) {
-                    if (MDX_UB_HIT(d->ind, 16, &st) || (d->mdi_cnt && MDX_UB_HIT(d->mdi_cnt, 4, &st))) { g_mdx_stop = st; break; }
-                    MDX_TAKE(d->ind, d->mdi_cnt ? d->mdi_cnt : d->ind, d->mdi_i, 4u | pe);
-                } else if (mdx_wanted(d, NULL)) {
-                    if (MDX_UB_HIT(d->ind, 16, &st) || MDX_UB_HIT(d->mdi_cnt, 4, &st)) { g_mdx_stop = st; break; }
-                    MDX_TAKE(d->ind, d->mdi_cnt, d->mdi_i, 4u);
-                }
-            } else if (x && x->ind) {
-                uint32_t pe = track_pv ? pv_mdx_extra_bst(sp, NULL, x) : 0;
-                if (pe) {
-                    int sp_ib = x->itype >= 1 && ib_is_sparse(x->ibuf);
-                    if (MDX_UB_HIT(x->ind, 20, &st) || (x->mdi_cnt && MDX_UB_HIT(x->mdi_cnt, 4, &st))) { g_mdx_stop = st; break; }
-                    MDX_TAKE_IB(x->ind, x->mdi_cnt ? x->mdi_cnt : x->ind, x->mdi_i, 5u | pe, x->ibuf, x->itype, sp_ib);
-                } else if (mdx_wanted(NULL, x)) {
-                    int sp_ib = x->itype >= 1 && ib_is_sparse(x->ibuf);
-                    if (MDX_UB_HIT(x->ind, 20, &st) || (x->mdi_cnt && MDX_UB_HIT(x->mdi_cnt, 4, &st))) { g_mdx_stop = st; break; }
-                    MDX_TAKE_IB(x->ind, x->mdi_cnt ? x->mdi_cnt : x->ind, x->mdi_i, 5u | (x->mdi_cnt ? 0u : 8u), x->ibuf, x->itype, sp_ib);
-                }
-            }
-        }
-        #undef MDX_UB_HIT
-    }
-    #undef MDXR_TAKE
-    #undef MDX_TAKE_3D
-    #undef MDX_TAKE
-    #undef MDX_TAKE_IB
-    #undef MDX_HULL
-    if (!nq && !nrq) return 0;
-    if (g_enc) { g_mdx_splits++; PD("M %llu indirect-count multi-draw masking: render pass split here", g_stat_pass); rp_end(); }
-    if (__builtin_expect(sub_haz_active(SUB_HAZ_STORAGE), 0)) {
-        for (int k = 0; sub_haz_active(SUB_HAZ_STORAGE) && k < nq; k++) {
-            uint32_t bw_ = q[k].words & 7u; uint64_t ilen_ = 4ull * (bw_ ? bw_ : 2u);
-            int has_cnt_ = bw_ >= 4u && !(q[k].words & 8u);
-            if (q[k].ind <= UINT64_MAX - ilen_) sub_haz_range(q[k].ind, q[k].ind + ilen_, SUB_HAZ_STORAGE);
-            if (has_cnt_ && q[k].cnt <= UINT64_MAX - 4) sub_haz_range(q[k].cnt, q[k].cnt + 4, SUB_HAZ_STORAGE);
-        }
-        for (int k = 0; sub_haz_active(SUB_HAZ_STORAGE) && k < nrq; k++) {
-            sub_haz_range(rq[k].lo, rq[k].lo + rq[k].span, SUB_HAZ_STORAGE);
-            if (rq[k].cnt <= UINT64_MAX - 4) sub_haz_range(rq[k].cnt, rq[k].cnt + 4, SUB_HAZ_STORAGE);
-        }
-    }
-    ubd_land();
-    // rp_end() (rt_mirror_defer / gsb_swz / draw_copy_flush) or rt_mirror_drain() may bump g_mdx_epoch, and a concurrent virtual map may bump nvn_sparse_gen(), before our compute pass runs.
-    // The entries in q[] / rq[] are about to be resolved and masked AFTER those flushes, so they are fresh for the new epoch/gen; drop only any earlier entries from before rp_end().
-    uint64_t cur_sparse = nvn_sparse_gen();
-    int sparse_changed = g_mdx_sparse != cur_sparse;
-    if (g_mdx_ep != g_mdx_epoch || sparse_changed) {
-        if (had_prior) {
-            g_mdx_tag++; g_mdx_n = 0; g_mdx_c0_n = 0; g_mdxr_n = 0; g_mdx_wr = ~0ull;
-            mdx_rng_reset(); g_mdx_stop = NULL;
-            for (int k = 0; k < nq; k++) {
-                if (q[k].e || (q[k].words == 3u && q[k].c0)) {
-                    uint32_t i_ = mdx_idx(q[k].words, q[k].i); mdx_ent *e_ = mdx_slot_ib(q[k].ind, q[k].cnt, q[k].words, i_, q[k].ibuf, q[k].itype);
-                    if (e_->tag != g_mdx_tag) { *e_ = (mdx_ent){q[k].ind, q[k].cnt, 0, g_mdx_tag, q[k].ibuf, 0, 0, q[k].words, i_, q[k].itype}; g_mdx_n++; q[k].e = e_; }
-                    else q[k].e = NULL;
-                }
-                if (q[k].c0) {
-                    mdx_c0_ent *c0_ = mdx_c0_slot(q[k].ind, q[k].site);
-                    if (c0_->tag != g_mdx_tag) { *c0_ = (mdx_c0_ent){q[k].ind, q[k].site, 0, g_mdx_tag, NULL, NULL}; g_mdx_c0_n++; q[k].c0 = c0_; }
-                    else q[k].c0 = NULL;
-                }
-            }
-            for (int k = 0; k < nrq; k++) {
-                mdxr_ent *re_ = &g_mdxr[g_mdxr_n++];
-                *re_ = (mdxr_ent){rq[k].ind, rq[k].cnt, 0, g_mdx_tag, rq[k].ibuf, 0, 0, 0, NULL, rq[k].stride, rq[k].max_n, rq[k].words, rq[k].itype, rq[k].prim, rq[k].use_icb};
-                rq[k].e = re_;
-            }
-        } else if (sparse_changed) {
-            mdx_rng_reset();
-        }
-        g_mdx_ep = g_mdx_epoch;
-        g_mdx_sparse = cur_sparse;
-    }
-    for (int k = 0; k < nq; k++) {
-        uint32_t bw_ = q[k].words & 7u; uint64_t ilen_ = 4ull * (bw_ ? bw_ : 2u);
-        int has_cnt_ = bw_ >= 4u && !(q[k].words & 8u);
-        uint64_t iblo_ = sparse_changed ? nvn_sparse_backing_span(q[k].ind, ilen_) : q[k].iblo;
-        mdx_rng_add(q[k].ind, iblo_, ilen_);
-        if (has_cnt_) {
-            uint64_t cblo_ = sparse_changed ? nvn_sparse_backing_span(q[k].cnt, 4) : q[k].cblo;
-            mdx_rng_add(q[k].cnt, cblo_, 4);
-        }
-    }
-    for (int k = 0; k < nrq; k++) {
-        uint64_t iblo_ = sparse_changed ? nvn_sparse_backing_span(rq[k].lo, rq[k].span) : rq[k].iblo;
-        uint64_t cblo_ = sparse_changed ? nvn_sparse_backing_span(rq[k].cnt, 4) : rq[k].cblo;
-        mdx_rng_add(rq[k].lo, iblo_, rq[k].span);
-        mdx_rng_add(rq[k].cnt, cblo_, 4);
-    }
-    mdx_rng_finish();
-    typedef struct { uint64_t rec, cnt, out; uint32_t i, words; } mjob;
-    typedef struct { uint64_t rec, cnt, out; int64_t stride; uint32_t max_n, words; } mrjob;
-    typedef struct { uint64_t rec, cnt, out, pages, curs, disp, jobs; uint32_t i, words, isz, page_off, page_cnt; } sib_pjob;
-    typedef struct { uint64_t rec, cnt, out, pages, curs, disp, jobs; int64_t stride; uint32_t max_n, words, isz, page_off, page_cnt; } sib_prjob;
-    typedef struct { uint64_t jobs, out_ib; uint32_t jobs_cap, pad; } sib_cargs;
-    typedef struct {
-        uint64_t icb, rec, cnt, ib_gpu, ib_len, pages, scurs, sdisp, sjobs, range_out, disp_out, icurs;
-        int64_t stride;
-        uint32_t max_n, prim, itype, flags, page_off, page_cnt;
-    } icb_rjob;
-    typedef struct { uint64_t jobs; uint32_t n, pad; } icb_plan_args;
-    _Static_assert(sizeof(mrjob) <= 48, "mrjob must fit in the 48-byte header before masked records");
-    _Static_assert(sizeof(sib_prjob) <= 96, "sib_prjob must fit in the 96-byte header before masked records");
-    _Static_assert(sizeof(icb_rjob) == 128, "icb_rjob must match mdx.metal layout");
-    int nq_plain = 0, nq_sib = 0, nrq_sib = 0, nrq_icb = 0;
-    for (int k = 0; k < nq; k++) { if (q[k].sparse) nq_sib++; else nq_plain++; }
-    for (int k = 0; k < nrq; k++) { if (rq[k].sparse) nrq_sib++; if (rq[k].use_icb) nrq_icb++; }
-    sib_slot *sib = (nq_sib || nrq_sib) ? sib_acquire() : NULL;
-    icb_slot *icbs = nrq_icb ? icb_acquire() : NULL;
-    uint64_t sib_disp_gpu = 0;
-    uint32_t sib_jobs_cap = sib ? (uint32_t)(sib->jobs.length / 32u) : 0;
-    if (sib) {
-        id<MTLBuffer> db; size_t doff = arena_alloc(16, &db);
-        uint32_t *dw_ = (uint32_t *)((uint8_t *)db.contents + doff);
-        dw_[0] = 0; dw_[1] = 1; dw_[2] = 1; dw_[3] = sib_jobs_cap;
-        sib_disp_gpu = db.gpuAddress + doff;
-    }
-    uint64_t total_draws = (uint64_t)nq;
-    id<MTL4ComputeCommandEncoder> ce = nil;
-    int sib_dispatched = 0;
-    if (nq_plain > 0) {
-        int nj = (nq_plain + 63) & ~63;
-        id<MTLBuffer> ab; size_t ao = arena_alloc((size_t)nj * sizeof(mjob) + (size_t)nq_plain * 48, &ab);   // the jobs (padded to whole threadgroups), then the copies 48 bytes apart (3D mesh adds {count, 0} at +32; pv_mesh puts {gx, inst, 1} at +32)
-        mjob *j = (mjob *)((uint8_t *)ab.contents + ao); uint64_t og = ab.gpuAddress + ao + (uint64_t)nj * sizeof(mjob);
-        memset(j, 0, (size_t)nj * sizeof(mjob));
-        int pi = 0;
-        for (int k = 0; k < nq; k++) {
-            if (q[k].sparse) continue;
-            mdx_ent *e = q[k].e; mdx_c0_ent *c0 = q[k].c0; void *mb; uint64_t mo, rg, cg = 0, out_g = 0; uint32_t bw = q[k].words & 7u; int mesh = bw == 0 || bw == 3, no_cnt = (q[k].words & 8u) != 0u;
-            if (!mtl_gpu_addr(q[k].ind, 4 * (bw ? bw : 2), &mb, &mo, &rg) || (!mesh && !no_cnt && !mtl_gpu_addr(q[k].cnt, 4, &mb, &mo, &cg))) { pi++; continue; }
-            if (e) { e->out = out_g = og + 48 * (uint64_t)pi; }
-            if (c0) { __unsafe_unretained id<MTLBuffer> cb; arena_at cat = arena_take_u(DMSH_DRV_SIZE, &cb); c0->buf = (__bridge void *)cb; c0->gpu = cat.gpu; c0->cpu = cat.cpu; cg = cat.gpu + DMSH_C0_MESH_DIM; }
-            else if (bw == 0) cg = rg;
-            j[pi++] = (mjob){rg, cg, out_g, q[k].i, q[k].words};
-        }
-        ce = dispatch_enc(); [ce setArgumentTable:at]; at_addr(at, ab.gpuAddress + ao, 0, "multi-draw indirect table slot", 0); [ce setComputePipelineState:ps];
-        enc_c_dispatch(ce, MTLSizeMake((NSUInteger)nj / 64, 1, 1), MTLSizeMake(64, 1, 1));
-    }
-    if (nq_sib > 0 && sib) {
-        int nj = (nq_sib + 63) & ~63;
-        id<MTLBuffer> ab; size_t ao = arena_alloc((size_t)nj * sizeof(sib_pjob) + (size_t)nq_sib * 48, &ab);
-        sib_pjob *j = (sib_pjob *)((uint8_t *)ab.contents + ao); uint64_t og = ab.gpuAddress + ao + (uint64_t)nj * sizeof(sib_pjob);
-        memset(j, 0, (size_t)nj * sizeof(sib_pjob));
-        int si = 0, any = 0;
-        for (int k = 0; k < nq; k++) {
-            if (!q[k].sparse) continue;
-            mdx_ent *e = q[k].e; void *mb; uint64_t mo, rg, cg = 0, pg_gpu = 0; uint32_t pg_off = 0, pg_cnt = 0;
-            int no_cnt = (q[k].words & 8u) != 0u;
-            if (!mtl_gpu_addr(q[k].ind, 20, &mb, &mo, &rg) || (!no_cnt && !mtl_gpu_addr(q[k].cnt, 4, &mb, &mo, &cg)) || !sib_pages_for(q[k].ibuf, &pg_gpu, &pg_off, &pg_cnt)) { si++; continue; }
-            uint64_t out_g = og + 48 * (uint64_t)si;
-            if (e) { e->out = out_g; e->ib_gpu = sib->ib.gpuAddress; e->ib_len = sib->ib.length; }
-            j[si++] = (sib_pjob){rg, cg, out_g, pg_gpu, sib->curs.gpuAddress, sib_disp_gpu, sib->jobs.gpuAddress, q[k].i, q[k].words, q[k].itype == 1 ? 2u : 4u, pg_off, pg_cnt};
-            any = 1;
-        }
-        if (any) {
-            if (!ce) { ce = dispatch_enc(); [ce setArgumentTable:at]; }
-            if (g_sib_ce_sub == g_sub_serial && g_sib_ce_last == (__bridge const void *)ce)
-                [ce barrierAfterEncoderStages:MTLStageDispatch beforeEncoderStages:MTLStageDispatch visibilityOptions:MTL4VisibilityOptionDevice];
-            at_addr(at, ab.gpuAddress + ao, 0, "sparse indirect draw plan slot", 0);
-            [ce setComputePipelineState:ps_sib];
-            enc_c_dispatch(ce, MTLSizeMake((NSUInteger)nj / 64, 1, 1), MTLSizeMake(64, 1, 1));
-            sib_dispatched = 1;
-        }
-    }
-    if (nrq > 0) {
-        if (nrq_icb > 0 && icbs) {
-            size_t rjobs_bytes = (size_t)nrq_icb * sizeof(icb_rjob);
-            size_t ranges_bytes = ((size_t)nrq_icb * 8u + 15u) & ~(size_t)15u;
-            size_t disps_bytes = (size_t)nrq_icb * 16u;
-            id<MTLBuffer> ab;
-            size_t ao = arena_alloc(16u + rjobs_bytes + ranges_bytes + disps_bytes, &ab);
-            uint8_t *base_cpu = (uint8_t *)ab.contents + ao;
-            uint64_t base_gpu = ab.gpuAddress + ao;
-            icb_plan_args *pargs = (icb_plan_args *)base_cpu;
-            icb_rjob *rjobs = (icb_rjob *)(base_cpu + 16u);
-            uint64_t rjobs_gpu = base_gpu + 16u;
-            uint64_t ranges_gpu = rjobs_gpu + rjobs_bytes;
-            uint64_t disps_gpu = ranges_gpu + ranges_bytes;
-            uint64_t icb_res_id = icbs->icb.gpuResourceID._impl;
-            uint32_t ci = 0;
-            int icb_has_sib = 0;
-            for (int k = 0; k < nrq; k++) {
-                if (!rq[k].use_icb) continue;
-                void *mb; uint64_t mo, lg = 0, cg = 0;
-                if (!mtl_gpu_addr(rq[k].lo, rq[k].span, &mb, &mo, &lg) || !mtl_gpu_addr(rq[k].cnt, 4, &mb, &mo, &cg)) continue;
-                uint64_t rg = lg + (rq[k].ind - rq[k].lo);
-                int indexed = (rq[k].words & 7u) == 5u;
-                uint64_t ib_gpu = 0, ib_len = 0, pg_gpu = 0;
-                uint32_t pg_off = 0, pg_cnt = 0;
-                uint32_t flags = indexed ? 1u : 0u;
-                if (indexed) {
-                    if (rq[k].sparse) {
-                        if (!sib || !sib_pages_for(rq[k].ibuf, &pg_gpu, &pg_off, &pg_cnt)) continue;
-                        ib_gpu = sib->ib.gpuAddress;
-                        ib_len = sib->ib.length;
-                        flags |= 2u;
-                        icb_has_sib = 1;
-                    } else {
-                        if (!ib_gpu_addr_why(rq[k].ibuf, MTL_LEN_UNKNOWN, &ib_gpu, &ib_len, NULL)) continue;
-                    }
-                }
-                uint64_t range_g = ranges_gpu + 8ull * ci;
-                uint64_t disp_g = disps_gpu + 16ull * ci;
-                rjobs[ci] = (icb_rjob){
-                    .icb = icb_res_id, .rec = rg, .cnt = cg, .ib_gpu = ib_gpu, .ib_len = ib_len,
-                    .pages = pg_gpu, .scurs = (flags & 2u) ? sib->curs.gpuAddress : 0,
-                    .sdisp = (flags & 2u) ? sib_disp_gpu : 0, .sjobs = (flags & 2u) ? sib->jobs.gpuAddress : 0,
-                    .range_out = range_g, .disp_out = disp_g, .icurs = icbs->curs.gpuAddress,
-                    .stride = rq[k].stride, .max_n = rq[k].max_n, .prim = rq[k].prim,
-                    .itype = indexed ? (uint32_t)rq[k].itype : 0u, .flags = flags,
-                    .page_off = pg_off, .page_cnt = pg_cnt,
-                };
-                rq[k].e->icb = (__bridge void *)icbs->icb;
-                rq[k].e->icb_range_gpu = range_g;
-                if (flags & 2u) { rq[k].e->ib_gpu = ib_gpu; rq[k].e->ib_len = ib_len; }
-                ci++;
-                total_draws += rq[k].max_n;
-            }
-            if (ci > 0) {
-                pargs->jobs = rjobs_gpu; pargs->n = ci; pargs->pad = 0;
-                if (!ce) { ce = dispatch_enc(); [ce setArgumentTable:at]; }
-                if (icb_has_sib && !sib_dispatched && g_sib_ce_sub == g_sub_serial && g_sib_ce_last == (__bridge const void *)ce)
-                    [ce barrierAfterEncoderStages:MTLStageDispatch beforeEncoderStages:MTLStageDispatch visibilityOptions:MTL4VisibilityOptionDevice];
-                at_addr(at, base_gpu, 0, "multi-draw ICB plan args", 0);
-                [ce setComputePipelineState:ps_icb_plan];
-                enc_c_dispatch(ce, MTLSizeMake((NSUInteger)((ci + 63u) / 64u), 1, 1), MTLSizeMake(64, 1, 1));
-                [ce barrierAfterEncoderStages:MTLStageDispatch beforeEncoderStages:MTLStageDispatch visibilityOptions:MTL4VisibilityOptionDevice];
-                [ce setComputePipelineState:ps_icb_enc];
-                for (uint32_t j = 0; j < ci; j++) {
-                    at_addr(at, rjobs_gpu + (uint64_t)j * sizeof(icb_rjob), 0, "multi-draw ICB encode job", 0);
-                    enc_c_dispatch_indirect(ce, disps_gpu + 16ull * j, MTLSizeMake(64, 1, 1));
-                }
-                if (icb_has_sib) sib_dispatched = 1;
-                static int once_icb;
-                if (!once_icb++) MLOG("multi-draw indirect command buffer: first run (%u range%s encoded on GPU, %u-command private ICB)", ci, ci == 1 ? "" : "s", icbs->cap);
-            }
-        }
-        for (int k = 0; k < nrq; k++) {
-            if (rq[k].use_icb) continue;
-            void *mb; uint64_t mo, lg = 0, cg = 0;
-            if (!mtl_gpu_addr(rq[k].lo, rq[k].span, &mb, &mo, &lg) || !mtl_gpu_addr(rq[k].cnt, 4, &mb, &mo, &cg)) continue;
-            uint64_t rg = lg + (rq[k].ind - rq[k].lo);
-            if (rq[k].sparse && sib) {
-                uint64_t pg_gpu = 0; uint32_t pg_off = 0, pg_cnt = 0;
-                if (!sib_pages_for(rq[k].ibuf, &pg_gpu, &pg_off, &pg_cnt)) continue;
-                id<MTLBuffer> ab; size_t ao = arena_alloc(96 + (size_t)rq[k].max_n * 48, &ab);
-                uint64_t og = ab.gpuAddress + ao + 96;
-                sib_prjob rj = {rg, cg, og, pg_gpu, sib->curs.gpuAddress, sib_disp_gpu, sib->jobs.gpuAddress, rq[k].stride, rq[k].max_n, rq[k].words, rq[k].itype == 1 ? 2u : 4u, pg_off, pg_cnt};
-                memcpy((uint8_t *)ab.contents + ao, &rj, sizeof rj);
-                rq[k].e->out = og; rq[k].e->ib_gpu = sib->ib.gpuAddress; rq[k].e->ib_len = sib->ib.length;
-                if (!ce) { ce = dispatch_enc(); [ce setArgumentTable:at]; }
-                if (!sib_dispatched && g_sib_ce_sub == g_sub_serial && g_sib_ce_last == (__bridge const void *)ce)
-                    [ce barrierAfterEncoderStages:MTLStageDispatch beforeEncoderStages:MTLStageDispatch visibilityOptions:MTL4VisibilityOptionDevice];
-                at_addr(at, ab.gpuAddress + ao, 0, "sparse multi-draw indirect range slot", 0);
-                [ce setComputePipelineState:ps_sib_range];
-                enc_c_dispatch(ce, MTLSizeMake((NSUInteger)((rq[k].max_n + 63u) / 64u), 1, 1), MTLSizeMake(64, 1, 1));
-                sib_dispatched = 1;
-            } else {
-                id<MTLBuffer> ab; size_t ao = arena_alloc(48 + (size_t)rq[k].max_n * 48, &ab);
-                uint64_t og = ab.gpuAddress + ao + 48;
-                mrjob rj = {rg, cg, og, rq[k].stride, rq[k].max_n, rq[k].words};
-                memcpy((uint8_t *)ab.contents + ao, &rj, sizeof rj);
-                rq[k].e->out = og;
-                if (!ce) { ce = dispatch_enc(); [ce setArgumentTable:at]; }
-                at_addr(at, ab.gpuAddress + ao, 0, "multi-draw indirect range slot", 0);
-                [ce setComputePipelineState:ps_range];
-                enc_c_dispatch(ce, MTLSizeMake((NSUInteger)((rq[k].max_n + 63u) / 64u), 1, 1), MTLSizeMake(64, 1, 1));
-            }
-            total_draws += rq[k].max_n;
-        }
-    }
-    if (sib_dispatched && sib && ce) {
-        id<MTLBuffer> cb_; size_t co_ = arena_alloc(sizeof(sib_cargs), &cb_);
-        sib_cargs ca = {sib->jobs.gpuAddress, sib->ib.gpuAddress, sib_jobs_cap, 0};
-        memcpy((uint8_t *)cb_.contents + co_, &ca, sizeof ca);
-        [ce barrierAfterEncoderStages:MTLStageDispatch beforeEncoderStages:MTLStageDispatch visibilityOptions:MTL4VisibilityOptionDevice];
-        at_addr(at, cb_.gpuAddress + co_, 0, "sparse indirect index copy args", 0);
-        [ce setComputePipelineState:ps_sib_copy];
-        enc_c_dispatch_indirect(ce, sib_disp_gpu, MTLSizeMake(64, 1, 1));
-        g_sib_ce_sub = g_sub_serial; g_sib_ce_last = (__bridge const void *)ce;
-        static int once; if (!once++) MLOG("sparse indirect index buffer compaction: first run (GPU-side copy through sparse page table, %llu MB staging)", (unsigned long long)(sib->ib.length >> 20));
-    }
-    if (ce) { [ce setArgumentTable:g_ct]; g_blit_ct = 1; }
-    args_dirty_all();
-    g_mdx_draws += total_draws; if (g_mdx_wr == ~0ull) g_mdx_wr = g_vbuf_write_epoch;
-    if (!g_mdx_runs++) MLOG("indirect-count multi-draw masking: first time, %llu draws (their records are copied on the GPU, zeros past the count, before the render pass)", (unsigned long long)total_draws);
-    else if (g_mdx_runs % 3600 == 0) MLOG("indirect-count multi-draw masking: %llu times, %llu draws (%llu encoded alone, mdx_next; %llu ICB calls covering %llu max draws), render pass split %llu times (scans at a pass's opening %llu); waits for the GPU-written count %llu",
-                                          (unsigned long long)g_mdx_runs, (unsigned long long)g_mdx_draws, (unsigned long long)g_mdx_fast, (unsigned long long)g_mdx_icb_calls, (unsigned long long)g_mdx_icb_max, (unsigned long long)g_mdx_splits, (unsigned long long)g_mdx_pre, (unsigned long long)g_mdi_waits);
-    if (lead_has_rq) return rq[0].e ? (rq[0].e->out ? rq[0].e->out : rq[0].e->icb_range_gpu) : 0;
-    if (lead_has_q) return q[0].e ? q[0].e->out : 0;
-    return 0;
-} mdx_ent;   // out: GPU address of the copy, 0 when the record or count is in no Metal buffer (those draws wait, mdi_live); words: full mdx.metal words (low 3 bits word count + high bits for pre-Apple10 pv_mesh); i: mdx_idx
+static uint64_t mdx_run_core(const p_draw *dw, const p_draw_idx *di, const p_multi_draw *lead_m, uint32_t lead_extra, int allow_icb);
+static int mdxr_find_icb(uint64_t ind, uint64_t cnt, int64_t stride, uint32_t max_n, uint32_t words, uint64_t ibuf, uint8_t itype, uint8_t prim, uint8_t use_icb, uint64_t *out, uint64_t *ib_gpu, uint64_t *ib_len, void **icb_out, uint64_t *range_gpu_out);
+static int mdxr_find_sib(uint64_t ind, uint64_t cnt, int64_t stride, uint32_t max_n, uint32_t words, uint64_t ibuf, uint8_t itype, uint64_t *out, uint64_t *ib_gpu, uint64_t *ib_len);
+static uint64_t mdx_run_multi_ex(const p_multi_draw *m, uint32_t lead_extra, int allow_icb);
+static int g_mdi_icb = -1;
+static uint64_t g_mdx_lo, g_mdx_hi; static int g_mdx_unknown;
+typedef struct { uint64_t ind, cnt, out, tag, ibuf, ib_gpu, ib_len; uint32_t words, i; uint8_t itype; } mdx_ent;   // out: GPU address of the copy, 0 when the record or count is in no Metal buffer (those draws wait, mdi_live); words: full mdx.metal words (low 3 bits word count + high bits for pre-Apple10 pv_mesh); i: mdx_idx
 typedef struct { uint64_t ind, cnt, out, tag, ibuf, ib_gpu, ib_len, icb_range_gpu; void *icb; int64_t stride; uint32_t max_n, words; uint8_t itype, prim, use_icb; } mdxr_ent;   // contiguous OP_MULTI_DRAW range: either masked into 48-byte-spaced records at out, or GPU-encoded into icb at icb_range_gpu
 typedef struct { uint64_t ind, site, gpu, tag; void *buf; uint8_t *cpu; } mdx_c0_ent;   // per-draw c0 slice whose +DMSH_C0_MESH_DIM mdx_mask filled on the GPU
 static mdx_ent g_mdx[MDX_SLOTS]; static mdx_c0_ent g_mdx_c0[MDX_SLOTS]; static mdxr_ent g_mdxr[MDXR_SLOTS]; static int g_mdx_n, g_mdx_c0_n, g_mdxr_n; static uint64_t g_mdx_tag = 1, g_mdx_ep = ~0ull, g_mdx_sub, g_mdx_sparse, g_mdx_runs, g_mdx_splits, g_mdx_draws, g_mdx_fast, g_mdx_pre, g_mdx_wr = ~0ull; static const uint8_t *g_mdx_stop;
@@ -35428,6 +34993,53 @@ static struct {
     uint32_t page_cnt;
     __strong id<MTLBuffer> pages;
 } g_sib_maps[SIB_MAPS];
+static int sib_pages_for(uint64_t addr, uint64_t *pg_gpu, uint32_t *pg_off, uint32_t *pg_cnt) {
+    uint64_t vg = nvn_sparse_gen();
+    if (!vg || !addr) return 0;
+    uint64_t pg = pool_gen_cur();
+    unsigned k = (unsigned)(((addr >> 12) * 0x9E3779B97F4A7C15ull) >> (64 - 4));
+    typeof(g_sib_maps[0]) *e = &g_sib_maps[k];
+    if (e->addr != addr || e->pool_gen != pg || e->sparse_gen != vg) {
+        uint64_t span = nvn_vpool_mapped_span(addr);
+        id<MTLBuffer> table = nil;
+        uint32_t count = 0;
+        if (span) {
+            const uint8_t **source = nvn_sparse_buffer_pages(addr, &span, 0);
+            if (source) {
+                uint64_t n = sp_pages_n(addr, span);
+                if (n <= UINT32_MAX) {
+                    count = (uint32_t)n;
+                    table = [g_dev newBufferWithLength:n * sizeof(uint64_t) options:MTLResourceStorageModeShared];
+                    if (!table) MDIE("sparse index page table of %llu pages", (unsigned long long)n);
+                    uint64_t *page = table.contents;
+                    for (uint64_t i = 0; i < n;) {
+                        if (!source[i]) { page[i++] = 0; continue; }
+                        uint64_t end = i + 1;
+                        while (end < n && (uintptr_t)source[end] == (uintptr_t)source[end - 1] + 0x1000) end++;
+                        void *buf; uint64_t off, gpu;
+                        if (mtl_gpu_addr((uintptr_t)source[i], (end - i) << 12, &buf, &off, &gpu)) {
+                            for (uint64_t j = i; j < end; j++) page[j] = gpu + ((j - i) << 12);
+                            i = end;
+                        } else {
+                            if (!mtl_gpu_addr((uintptr_t)source[i], 0x1000, &buf, &off, &page[i])) page[i] = 0;
+                            i++;
+                        }
+                    }
+                    res_add(table); res_commit();
+                }
+                free(source);
+            }
+        }
+        if (e->pages) defer_obj_release(e->pages);
+        e->addr = addr; e->span = span; e->pool_gen = pg; e->sparse_gen = vg;
+        e->page_cnt = count; e->pages = table;
+    }
+    if (!e->pages || !e->page_cnt) return 0;
+    *pg_gpu = e->pages.gpuAddress;
+    *pg_off = (uint32_t)(addr & 0xFFFu);
+    *pg_cnt = e->page_cnt;
+    return 1;
+}
 static mdx_ent *mdx_slot_ib(uint64_t ind, uint64_t cnt, uint32_t words, uint32_t i, uint64_t ibuf, uint8_t itype) {   // its entry in this tag, or the free slot for it; i: mdx_idx
     uint64_t key_ib = ibuf ? (ibuf ^ ((uint64_t)itype << 56)) : 0;
     for (uint64_t h = ((ind ^ cnt * 0xD6E8FEB86659FD93ull ^ ((uint64_t)i << 32 | words) * 0xBF58476D1CE4E5B9ull ^ key_ib * 0x94D049BB133111EBull) * 0x9E3779B97F4A7C15ull) >> 48;; h = (h + 1) & (MDX_SLOTS - 1)) {
