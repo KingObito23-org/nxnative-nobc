@@ -13274,7 +13274,7 @@ static void ua_prepare_shader(NvShader *sh, int st); static void ua_prepare_prog
 // continuation. An op outside unb_keeps ends the pass first. The old attachments and queued mesh draws are finalized before the empty binding takes effect, including when the pass ends
 // for a reason other than SET_RT
 static int g_unb; static p_set_rt g_unb_rt; static uint64_t g_unb_n;
-static int unb_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_UNBIND_DEFER"); v = !(e && !strcmp(e, "0")); if (!v) MLOG("DM_NVN_UNBIND_DEFER=0: unbinding the targets ends the pass"); } return v; }
+static int unb_on(void) { static long bcp_sync_n = 0; bcp_sync_n++; if (bcp_sync_n <= 8 || bcp_sync_n % 256 == 0) LOG("[bcp] alias sync count=%ld fmt=%d %dx%d alphaSkip=%d on=%d\n", bcp_sync_n, t->d.format, t->d.width, t->d.height, bcp_skip_alpha(t), bcp_on()); static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_UNBIND_DEFER"); v = !(e && !strcmp(e, "0")); if (!v) MLOG("DM_NVN_UNBIND_DEFER=0: unbinding the targets ends the pass"); } return v; }
 static inline void rp_state_reset(void) {
     g_enc = nil;
     g_ad_pd = nil;
@@ -38801,8 +38801,8 @@ static void bcp_log_write(const char *where, int fmt) { static int nl; if(nl++>=
 static int bcp_on(void) {
     static int on = -1;
     // No BC (A15 / A16 ...): the compressed side is stored as ASTC or decompressed, so its bytes are not the game's blocks and a pair cannot copy between the sides (open: transcoding them; no-bc fork)
-    if (on < 0) { const char *e = getenv("DM_NVN_BC_ALIAS"); on = !(e && !strcmp(e, "0")) && (!no_bc() || bcp_log_only()); if (!on) MLOG("DM_NVN_BC_ALIAS=0: textures aliasing compressed ones are written alone (diagnostic)"); }
-    return on;
+    if (on < 0) { const char *e = getenv("DM_NVN_BC_ALIAS"); on = !(e && !strcmp(e, "0")) && (!no_bc() || bcp_log_only() || (getenv("DM_NVN_BC_ALIAS") && !strcmp(getenv("DM_NVN_BC_ALIAS"), "1"))); if (!on) MLOG("DM_NVN_BC_ALIAS=0: textures aliasing compressed ones are written alone (diagnostic)"); }
+    { static int bcp_logged = 0; if (!bcp_logged) { bcp_logged = 1; LOG("[bcp] alias sync on=%d env=%s no_bc=%d log_only=%d\n", on, getenv("DM_NVN_BC_ALIAS") ? getenv("DM_NVN_BC_ALIAS") : "(unset)", no_bc(), bcp_log_only()); } } return on;
 }
 // A texture's side of a pair: its bytes a texel or a block (8 or 16), negated for a BC format; 0 for none
 static int bcp_kind(const tex_t *t) {

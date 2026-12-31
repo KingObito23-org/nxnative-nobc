@@ -3864,6 +3864,7 @@ static int fps_present_cap(void) {
 #endif
     
     { static int logged=0; if (g_present_cap && !logged) { logged=1; LOG("[fps] present cap applied: %d fps via present interval\n", g_present_cap); } }
+    { const char *fe = getenv("DM_FPS"); int ft = fe ? atoi(fe) : 0; static int dm_logged = 0; if (ft == 30 || ft == 60) { g_present_cap = ft; if (!dm_logged) { dm_logged = 1; LOG("[fps] present cap applied DM_FPS=%d cap=%d display=%d\n", ft, g_present_cap, g_display_mode); } } else if (!dm_logged) { dm_logged = 1; LOG("[fps] DM_FPS=%s no DM present cap cap=%d display=%d\n", fe ? fe : "(unset)", g_present_cap, g_display_mode); } }
     return g_present_cap;
 }
 static nvn_fstep g_fs;   // present thread only
@@ -3986,7 +3987,7 @@ static int present_unpaced(const win_t *o) { present_cfg(o); return o->interval 
 // and the interval before each present (main+0xb7a4b8): while that frame is not shown it sleeps 16.67 ms per vsync of the interval, and once shown it waits until (interval - 1)
 // vsyncs after its present time. At 60 fps (fps_target 60, present_interval display) that held it at about 25 fps once vi::ListFrameHistory listed the presents (issue #1705)
 // Convert ticks of 1/fstep_hz() back to NVN's 60 Hz vsync units (at 120 fps mode, hold 1 and hold 2 both read back 1 so a 60 fps cap or step-down is not reported as 30 fps)
-static int window_interval(const win_t *o) { present_cfg(o); if (!g_display_mode) return o->interval; int itv = present_itv(o), pv = fstep_hz() / 60; return (itv + pv - 1) / pv; }
+static int window_interval(const win_t *o) { present_cfg(o); if (!g_display_mode) { int itv = present_itv(o); static int wi_logged = 0; if (!wi_logged) { wi_logged = 1; LOG("[fps] window_interval game cap=%d interval=%d raw=%d DM_FPS=%s\n", fps_present_cap(), itv, o->interval, getenv("DM_FPS") ? getenv("DM_FPS") : "(unset)"); } return itv; } int itv = present_itv(o), pv = fstep_hz() / 60; return (itv + pv - 1) / pv; }
 // The acquire's wait for the display link: the present interval's vsyncs (60 Hz units), or with VRR / present_interval display above 60 Hz (DM_PRESENT_HZ=120 on a 120 Hz link,
 // DM_PRESENT_LINK=2) one tick of the present rate, as many link ticks as that takes. Before, a 120 Hz link waited two ticks per frame there, and display mode never went past 60 fps
 static int g_link_hz_was, g_link_rate_was, g_link_rem;   // protected by acq_mu
