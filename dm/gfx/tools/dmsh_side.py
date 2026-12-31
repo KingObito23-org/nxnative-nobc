@@ -29,7 +29,7 @@
 import re, struct
 import dmsh_abi, dmsh_alpha, dmsh_logic, dmsh_pull
 
-_ENTRY = re.compile(r'^((?:\[\[[^\]]*\]\]\s*)?)fragment\s+(\w+)\s+(\w+)\s*\(', re.M)   # an attribute may come first on the line ([[ early_fragment_tests ]])
+_ENTRY = re.compile(r'^((?:\[\[[^\]]*\]\]\s*)*)fragment\s+(\w+)\s+(\w+)\s*\(', re.M)   # an attribute may come first on the line ([[ early_fragment_tests ]])
 
 
 def _close(src, i, o, c):
