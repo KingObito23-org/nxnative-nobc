@@ -483,13 +483,13 @@ workflows:
           xcodebuild -downloadComponent MetalToolchain
           brew install xcodegen glslang
           python3 -m pip install -q lz4 capstone fontTools zbic backports.zstd
-          echo DM_NO_BC_ASTC=0 > .cm-tmp/nnk-env.txt
+          export DMSH_TARGETS=mac,ios; echo DM_NO_BC_ASTC=0 > .cm-tmp/nnk-env.txt
           echo DM_NO_BC_CPU=bc1-3 >> .cm-tmp/nnk-env.txt
           grep -n atest_key dm/gfx/nvn/nvn_mtl.m | head
           perl -i -pe 's/omap&8/0/g' dm/gfx/nvn/nvn_mtl.m
           perl -i -pe 's/alphaToCoverageEnabled = [^;]+/alphaToCoverageEnabled = NO/g' dm/gfx/nvn/nvn_mtl.m
           python3 scripts/build_ipa_from_nsp.py .cm-tmp/game -k "$HOME/.switch/prod.keys" --romfs separate --env-file .cm-tmp/nnk-env.txt
-          mkdir -p .cm-tmp/dump; find . \( -name '*0c1c3992*' -o -name '*24be1cb6*' \) -exec cp {} .cm-tmp/dump/ \; ; ls -lh .cm-tmp/dump
+          mkdir -p .cm-tmp/dump; ls .cm-tmp/game/0100BE7013E06000_build/shader || true; find .cm-tmp/game -name '*.metal' | head -n 20; grep -rl -e 0c1c3992 -e 24be1cb6 .cm-tmp/game > .cm-tmp/dump/grep.txt || true; cat .cm-tmp/dump/grep.txt; find . \( -name '*0c1c3992*' -o -name '*24be1cb6*' \) -exec cp {} .cm-tmp/dump/ \; ; ls -lh .cm-tmp/dump; true
           
     artifacts:
       - .cm-tmp/game/*.ipa
