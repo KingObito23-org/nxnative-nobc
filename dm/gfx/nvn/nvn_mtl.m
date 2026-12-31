@@ -34851,8 +34851,8 @@ static uint64_t g_mdx_icb_range_gpu;      // GPU address of MTLIndirectCommandBu
 static int g_mdx_icb_reject;              // set by draw_body if an unexpected non-ICB draw mode is entered; draw_multi falls back to mdx_mask_range
 static inline int mdi_icb_on(void);
 static uint64_t mdx_run_core(const p_draw *dw, const p_draw_idx *di, const p_multi_draw *lead_m, uint32_t lead_extra, int allow_icb);
-int mdxr_find_icb(uint64_t ind, uint64_t cnt, int64_t stride, uint32_t max_n, uint32_t words, uint64_t ibuf, uint8_t itype, uint8_t prim, uint8_t use_icb, uint64_t *out, uint64_t *ib_gpu, uint64_t *ib_len, void **icb_out, uint64_t *range_gpu_out);
-int mdxr_find_sib(uint64_t ind, uint64_t cnt, int64_t stride, uint32_t max_n, uint32_t words, uint64_t ibuf, uint8_t itype, uint64_t *out, uint64_t *ib_gpu, uint64_t *ib_len);
+static int mdxr_find_icb(uint64_t ind, uint64_t cnt, int64_t stride, uint32_t max_n, uint32_t words, uint64_t ibuf, uint8_t itype, uint8_t prim, uint8_t use_icb, uint64_t *out, uint64_t *ib_gpu, uint64_t *ib_len, void **icb_out, uint64_t *range_gpu_out);
+static int mdxr_find_sib(uint64_t ind, uint64_t cnt, int64_t stride, uint32_t max_n, uint32_t words, uint64_t ibuf, uint8_t itype, uint64_t *out, uint64_t *ib_gpu, uint64_t *ib_len);
 static uint64_t mdx_run_multi_ex(const p_multi_draw *m, uint32_t lead_extra, int allow_icb);
 static int g_mdi_icb = -1;
 static uint64_t g_mdx_lo, g_mdx_hi; static int g_mdx_unknown;
@@ -35195,8 +35195,8 @@ static inline int mdi_icb_on(void) {
 static uint64_t mdx_run_multi_ex(const p_multi_draw *m, uint32_t lead_extra, int allow_icb) { return mdx_run_core(NULL, NULL, m, lead_extra, allow_icb); }
 static uint64_t g_mdx_icb_calls, g_mdx_icb_max;
 static inline int mdi_icb_on(void);
-int mdxr_find_icb(uint64_t ind, uint64_t cnt, int64_t stride, uint32_t max_n, uint32_t words, uint64_t ibuf, uint8_t itype, uint8_t prim, uint8_t use_icb, uint64_t *out, uint64_t *ib_gpu, uint64_t *ib_len, void **icb_out, uint64_t *range_gpu_out);
-int mdxr_find_sib(uint64_t ind, uint64_t cnt, int64_t stride, uint32_t max_n, uint32_t words, uint64_t ibuf, uint8_t itype, uint64_t *out, uint64_t *ib_gpu, uint64_t *ib_len);
+static int mdxr_find_icb(uint64_t ind, uint64_t cnt, int64_t stride, uint32_t max_n, uint32_t words, uint64_t ibuf, uint8_t itype, uint8_t prim, uint8_t use_icb, uint64_t *out, uint64_t *ib_gpu, uint64_t *ib_len, void **icb_out, uint64_t *range_gpu_out);
+static int mdxr_find_sib(uint64_t ind, uint64_t cnt, int64_t stride, uint32_t max_n, uint32_t words, uint64_t ibuf, uint8_t itype, uint64_t *out, uint64_t *ib_gpu, uint64_t *ib_len);
 static uint64_t mdx_run_multi_ex(const p_multi_draw *m, uint32_t lead_extra, int allow_icb);
 static int mdxr_find_icb(uint64_t ind, uint64_t cnt, int64_t stride, uint32_t max_n, uint32_t words, uint64_t ibuf, uint8_t itype, uint8_t prim, uint8_t use_icb, uint64_t *out, uint64_t *ib_gpu, uint64_t *ib_len, void **icb_out, uint64_t *range_gpu_out) {
     if (!mdx_live()) return 0;
