@@ -34854,7 +34854,7 @@ static uint64_t mdx_run_core(const p_draw *dw, const p_draw_idx *di, const p_mul
 static int mdxr_find_icb(uint64_t ind, uint64_t cnt, int64_t stride, uint32_t max_n, uint32_t words, uint64_t ibuf, uint8_t itype, uint8_t prim, uint8_t use_icb, uint64_t *out, uint64_t *ib_gpu, uint64_t *ib_len, void **icb_out, uint64_t *range_gpu_out);
 static int mdxr_find_sib(uint64_t ind, uint64_t cnt, int64_t stride, uint32_t max_n, uint32_t words, uint64_t ibuf, uint8_t itype, uint64_t *out, uint64_t *ib_gpu, uint64_t *ib_len);
 static uint64_t mdx_run_multi_ex(const p_multi_draw *m, uint32_t lead_extra, int allow_icb);
-static id<MTLIndirectCommandBuffer> g_mdi_icb;
+static int g_mdi_icb = -1;
 typedef struct { uint64_t ind, cnt, out, tag, ibuf, ib_gpu, ib_len; uint32_t words, i; uint8_t itype; } mdx_ent;   // out: GPU address of the copy, 0 when the record or count is in no Metal buffer (those draws wait, mdi_live); words: full mdx.metal words (low 3 bits word count + high bits for pre-Apple10 pv_mesh); i: mdx_idx
 typedef struct { uint64_t ind, cnt, out, tag, ibuf, ib_gpu, ib_len, icb_range_gpu; void *icb; int64_t stride; uint32_t max_n, words; uint8_t itype, prim, use_icb; } mdxr_ent;   // contiguous OP_MULTI_DRAW range: either masked into 48-byte-spaced records at out, or GPU-encoded into icb at icb_range_gpu
 typedef struct { uint64_t ind, site, gpu, tag; void *buf; uint8_t *cpu; } mdx_c0_ent;   // per-draw c0 slice whose +DMSH_C0_MESH_DIM mdx_mask filled on the GPU
