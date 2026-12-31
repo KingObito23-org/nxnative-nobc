@@ -580,6 +580,7 @@ def vertex_ab(key, code, ctl):
         ins = struct.unpack_from('<Q', a, o)[0]
         if ins >> 52 == 0xe30 and ins & 0x1f == 0xf:   # EXIT with CC T (any predicate) → BRA to part B, keeping the predicate and CC bits; the offset counts from the next instruction
             struct.pack_into('<Q', a, o, 0xe24 << 52 | ((len(a) - (o + 8)) & 0xffffff) << 20 | ins & 0xfffff)
+    print(f'[vertex-ab-layout] {key}: a_end {a_end:#x} c1o {c1o:#x} b_sph {b_sph:#x} b_end {b_end:#x} len {len(code):#x} gap {len(gap)} gap_nz {any(gap)} trailing {len(trailing)} trailing_nz {any(trailing)} c1 {len(c1)} c1_nz {any(c1)}', flush=True)
     return code[:0x30] + struct.pack('<20I', *sph) + bytes(a) + b, c1
 
 def early_fragment_tests(ctl, code):
