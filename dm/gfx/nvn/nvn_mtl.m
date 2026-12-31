@@ -35199,7 +35199,6 @@ static int mdxr_find_icb(uint64_t ind, uint64_t cnt, int64_t stride, uint32_t ma
 static int mdxr_find_sib(uint64_t ind, uint64_t cnt, int64_t stride, uint32_t max_n, uint32_t words, uint64_t ibuf, uint8_t itype, uint64_t *out, uint64_t *ib_gpu, uint64_t *ib_len);
 static uint64_t mdx_run_multi_ex(const p_multi_draw *m, uint32_t lead_extra, int allow_icb);
 static uint64_t mdx_run_core(const p_draw *dw, const p_draw_idx *di, const p_multi_draw *lead_m, uint32_t lead_extra, int allow_icb);
-static uint64_t g_mdx_icb_calls, g_mdx_icb_max;
 static mdx_ent *mdx_slot(uint64_t ind, uint64_t cnt, uint32_t words, uint32_t i) {   // its entry in this tag, or the free slot for it; i: mdx_idx
     for (uint64_t h = ((ind ^ cnt * 0xD6E8FEB86659FD93ull ^ ((uint64_t)i << 32 | words) * 0xBF58476D1CE4E5B9ull) * 0x9E3779B97F4A7C15ull) >> 48;; h = (h + 1) & (MDX_SLOTS - 1)) { mdx_ent *e = &g_mdx[h]; if (e->tag != g_mdx_tag || (e->ind == ind && e->cnt == cnt && e->words == words && e->i == i)) return e; }
 }
@@ -36485,7 +36484,6 @@ static void draw_multi(const p_multi_draw *m) {
                 draw(dw, di);
                 g_mdx_icb = nil; g_mdx_icb_range_gpu = 0;
                 if (!g_mdx_icb_reject) {
-                    g_md_masked_calls++; g_md_masked += n; g_mdx_icb_calls++; g_mdx_icb_max += n;
                     return;
                 }
                 g_mdx_icb_reject = 0;
