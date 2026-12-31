@@ -290,3 +290,114 @@ workflows:
       - .cm-tmp/output/*.ipa
       - .cm-tmp/output/*.img
       - .cm-tmp/diagnostics/**
+# NNK workflow appended below
+  nnk2-final-ipa-macos:
+    name: Ni no Kuni II final IPA (macOS, Codemagic)
+    instance_type: mac_mini_m2
+    max_build_duration: 120
+    environment:
+      groups:
+        - default
+      vars:
+        TITLE_ID: "0100BE7013E06000"
+        PACKAGE_VERSION: "v0"
+        OUTPUT_NAME: "NiNoKuniII"
+        DMSH_TARGETS: "ios"
+        J: "3"
+        PYTHONUNBUFFERED: "1"
+        DM_GL_BC_FALLBACK: "auto"
+        DM_NVN_BC_ALIAS: "1"
+        DM_NVN_SB_FITS: "0"
+        DM_PRESENT_DRAIN: "1"
+        DM_PRESENT_LATCH: "1"
+        DM_UPSCALER: "metalfx"
+        CM_CLONE_DEPTH: "1"
+        DM_DELETE_PACKAGES_BEFORE_IPA: "1"
+        PREPARED_ARCHIVE_GLOB: "*0100BE7013E06000*prepared*.zip"
+    scripts:
+      - name: Check toolchain and Xcode
+        script: |
+          set -euxo pipefail
+          uname -a
+          sw_vers
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          cmake --version
+          python3 --version
+      - name: Install Python deps for Drive fetch
+        script: |
+          set -euxo pipefail
+          python3 -m pip install --upgrade pip
+          python3 -m pip install google-auth requests
+      - name: Fetch prepared archive from Drive
+        script: |
+          set -euxo pipefail
+          test -n "${GOOGLE_SERVICE_ACCOUNT_JSON:-}"
+          test -n "${GOOGLE_DRIVE_FOLDER_ID:-}"
+          test -n "${PREPARED_ARCHIVE_PASSWORD:-}"
+          printf '%s' "$GOOGLE_SERVICE_ACCOUNT_JSON" > "$CM_BUILD_DIR/sa.json"
+          python3 - <<'PY'
+          import fnmatch, json, os, pathlib, sys
+          import requests
+          from google.oauth2 import service_account
+          from google.auth.transport.requests import Request
+          sa = pathlib.Path(os.environ['CM_BUILD_DIR']) / 'sa.json'
+          creds = service_account.Credentials.from_service_account_file(str(sa), scopes=['https://www.googleapis.com/auth/drive.readonly'])
+          creds.refresh(Request())
+          headers = {'Authorization': f'Bearer {creds.token}'}
+          folder = os.environ['GOOGLE_DRIVE_FOLDER_ID']
+          pattern = os.environ.get('PREPARED_ARCHIVE_GLOB') or '*prepared*.zip'
+          files = []
+          page = None
+          while True:
+              params = {'q': f"'{folder}' in parents and trashed=false", 'fields': 'nextPageToken,files(id,name,size,modifiedTime)', 'pageSize': 1000, 'supportsAllDrives': 'true', 'includeItemsFromAllDrives': 'true'}
+              if page:
+                  params['pageToken'] = page
+              r = requests.get('https://www.googleapis.com/drive/v3/files', headers=headers, params=params, timeout=60)
+              r.raise_for_status()
+              data = r.json()
+              files.extend(data.get('files', []))
+              page = data.get('nextPageToken')
+              if not page:
+                  break
+          print('Drive files:', [(f['name'], f.get('size')) for f in files])
+          matches = [f for f in files if fnmatch.fnmatch(f['name'], pattern)]
+          if not matches:
+              sys.exit(f'No Drive file matches {pattern}')
+          matches.sort(key=lambda f: f.get('modifiedTime', ''), reverse=True)
+          chosen = matches[0]
+          print('Downloading', chosen['name'], chosen.get('size'))
+          out = pathlib.Path(os.environ['CM_BUILD_DIR']) / 'prepared.zip'
+          with requests.get(f"https://www.googleapis.com/drive/v3/files/{chosen['id']}?alt=media&supportsAllDrives=true", headers=headers, stream=True, timeout=300) as resp:
+              resp.raise_for_status()
+              with out.open('wb') as fh:
+                  for chunk in resp.iter_content(1024 * 1024):
+                      fh.write(chunk)
+          print('Downloaded bytes', out.stat().st_size)
+          PY
+          rm -f "$CM_BUILD_DIR/sa.json"
+      - name: Unpack prepared archive
+        script: |
+          set -euxo pipefail
+          mkdir -p "$CM_BUILD_DIR/.prepared"
+          if command -v 7z >/dev/null; then
+            7z x -y "-p$PREPARED_ARCHIVE_PASSWORD" -o"$CM_BUILD_DIR/.prepared" "$CM_BUILD_DIR/prepared.zip"
+          else
+            python3 - <<'PY'
+          import os, pathlib, zipfile
+          root = pathlib.Path(os.environ['CM_BUILD_DIR'])
+          with zipfile.ZipFile(root / 'prepared.zip') as z:
+              z.extractall(root / '.prepared', pwd=os.environ['PREPARED_ARCHIVE_PASSWORD'].encode())
+          PY
+          fi
+          find "$CM_BUILD_DIR/.prepared" -maxdepth 4 -type d | head -n 100
+          test -d "$CM_BUILD_DIR/.prepared/work"
+      - name: Build final IPA
+        script: |
+          set -euxo pipefail
+          export WORK_DIR="$CM_BUILD_DIR/.prepared/work"
+          export GAME_DIR="$WORK_DIR/game"
+          bash tools/build_ios_ipa.sh
+          ls -lh dist/*.ipa
+    artifacts:
+      - dist/*.ipa
