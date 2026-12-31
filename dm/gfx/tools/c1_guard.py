@@ -20,7 +20,7 @@ import romfs   # noqa: E402
 import shader_lib   # noqa: E402
 
 
-ACCESS = re.compile(r"\b[a-z]+_c1\)\._m0\[([^\]]+)\]")
+ACCESS = re.compile(r"\b[a-z][a-z0-9]*_c1(?:\)\._m0|->_m0|\._m0)\[([^\]]+)\]")
 DEFINITION = re.compile(r"\b(u?int|u?short|u?long|u?char|bool)\s+(_\d+)\s*=\s*([^;]+);")
 ASSIGNMENT = re.compile(r"(?<![\w.])(_\d+)\s*(?:<<|>>|[-+*/%&|^])?=(?!=)|(?<![\w.])(_\d+)\s*(?:\+\+|--)|(?:\+\+|--)\s*(_\d+)\b")
 ASSIGNED = re.compile(r"(_(?<![\w.]_)\d+)\s*(?:<<|>>|[-+*/%&|^])?=(?!=)")   # ASSIGNMENT's first form, its literal first (the scan stops only at a `_`): all ASSIGNMENT can match in a text without ++ and --
@@ -428,7 +428,8 @@ def c1_span_of(data):   # c1_span on the reflection's bytes (None: missing)
 
 
 def unproven_in(source, reflection):   # whether one of the shader's c1 reads is not proven bounded: its MSL, its reflection json's bytes
-    accesses = set(ACCESS.findall(source))
+    found = ACCESS.findall(source); accesses = set(found)
+    if source.count('._m0[') + source.count('->_m0[') != len(found) or re.search(r'\b[a-z][a-z0-9]*_c1\s*(?:->|\.)\s*_m[1-9]', source): return True  # unrecognised c1 use: fail closed
     if not accesses: return False
     definitions, span = Definitions(source), c1_span_of(reflection)
     return not all(proven(index, definitions, span) for index in accesses)
