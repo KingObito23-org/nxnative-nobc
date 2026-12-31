@@ -3860,7 +3860,7 @@ static int fps_present_cap(void) {
         }
     }
     #ifdef DM_GAME_FPS_CAP
-    if (t <= 0) { e = getenv("DM_FPS"); if (e && *e) t = atoi(e); }
+    { const char *fe=getenv("DM_FPS"); int ft=fe?atoi(fe):0; if(ft==30||ft==60){g_present_cap=ft; LOG("[fps] present cap applied: %d fps interval %d (DM_FPS=%d fps_cap game)",ft,60/ft,ft);} }
 #endif
     
     { static int logged=0; if (g_present_cap && !logged) { logged=1; LOG("[fps] present cap applied: %d fps via present interval\n", g_present_cap); } }

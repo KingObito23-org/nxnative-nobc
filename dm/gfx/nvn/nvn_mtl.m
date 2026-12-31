@@ -38797,7 +38797,7 @@ static void draw_tex(const p_draw_tex *c) {
 // side as the segments before left it: a side made and only read in the segment that wrote the other side reads the write before it (docs/reference/rendering.md). DM_NVN_BC_ALIAS=0
 // turns pairs off, for an A/B test
 static int bcp_log_only(void) { static int v=-1; if (v<0) { const char *e=getenv("DM_NVN_BC_ALIAS"); v = no_bc() && e && !strcmp(e,"1"); if (v) LOG("[bc-alias] no-BC logging-only detection enabled (DM_NVN_BC_ALIAS=1), no BC block copy\n"); } return v; }
-static void bcp_log_write(const char *where, int fmt) { static int n=0; n++; if (n<=64 || (n%256)==0) LOG("[bc-alias] log-only %s count=%d fmt=%d\n", where, n, fmt); }
+static void bcp_log_write(const char *where, int fmt) { static int nl; if(nl++>=8) return; static int n=0; n++; if (n<=64 || (n%256)==0) LOG("[bc-alias] log-only %s count=%d fmt=%d\n", where, n, fmt); }
 static int bcp_on(void) {
     static int on = -1;
     // No BC (A15 / A16 ...): the compressed side is stored as ASTC or decompressed, so its bytes are not the game's blocks and a pair cannot copy between the sides (open: transcoding them; no-bc fork)
