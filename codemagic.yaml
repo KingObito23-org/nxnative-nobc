@@ -489,8 +489,10 @@ workflows:
           perl -i -pe 's/omap&8/0/g' dm/gfx/nvn/nvn_mtl.m
           perl -i -pe 's/alphaToCoverageEnabled = [^;]+/alphaToCoverageEnabled = NO/g' dm/gfx/nvn/nvn_mtl.m
           python3 scripts/build_ipa_from_nsp.py .cm-tmp/game -k "$HOME/.switch/prod.keys" --romfs separate --env-file .cm-tmp/nnk-env.txt
+          mkdir -p .cm-tmp/dump; find . \( -name '*0c1c3992*' -o -name '*24be1cb6*' \) -exec cp {} .cm-tmp/dump/ \; ls -lh .cm-tmp/dump
           
     artifacts:
       - .cm-tmp/game/*.ipa
+      - .cm-tmp/dump/*
         
         
