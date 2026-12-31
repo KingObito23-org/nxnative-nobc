@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
 jobs:
   build:
-    runs-on: tuist-macos
+    runs-on: macos-latest
     timeout-minutes: 180
     env:
       TITLE_ID: 0100BE7013E06000
