@@ -480,7 +480,9 @@ workflows:
           export WORK_DIR="$PWD/.cm-tmp/work"
           export GAME_DIR="$PWD/.cm-tmp/game"
           export KEYS_FILE="$HOME/.switch/prod.keys"
-          bash tools/build_ios_ipa.sh
-          ls -lh dist/*.ipa
+          python3 scripts/build_ipa_from_nsp.py .cm-tmp/game -k "$HOME/.switch/prod.keys"
+          
     artifacts:
-      - dist/*.ipa
+      - .cm-tmp/game/ipa/*.ipa
+        
+        
