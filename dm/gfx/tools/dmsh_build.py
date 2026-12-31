@@ -557,12 +557,21 @@ def vertex_ab(key, code, ctl):
         sys.exit(f'[RED] {key}: vertex shader of shader type 0 without a VertexB part in the expected place (control +0x748 {a_sph:#x} {a_len:#x} {b_sph:#x} {b_len:#x}, +0x700 {c1o:#x})')
     # Catherine puts B's 0x30-byte header at +0x700's offset and c1 after B. Borderlands uses the offset for c1 before B.
     trailing = code[b_end:]
+    gap = code[a_end:c1o]
+    if any(gap):
+        # Nonzero bytes between part A and the c1 offset are constants, not
+        # alignment padding (dual-vertex layout, peanuts#229/PR2371): c1
+        # indices start at part A's end, so keep them ahead of the c1 that
+        # follows or such shaders read zero constants and render black.
+        print(f'[vertex-ab] {key}: {len(gap)} nonzero c1 bytes between parts A and B '
+              f'(a_end {a_end:#x} c1o {c1o:#x} b_sph {b_sph:#x} trailing {len(trailing)}); '
+              'keeping them at the head of c1', flush=True)
     if c1o + 0x30 == b_sph:
-        c1 = trailing
+        c1 = gap + trailing if any(gap) else trailing
     else:
         if any(trailing):
             sys.exit(f'[RED] {key}: two-part vertex shader whose part B carries constants of its own: a merged program has one c1')
-        c1 = code[c1o:b_sph]
+        c1 = gap + code[c1o:b_sph] if any(gap) else code[c1o:b_sph]
     sa, sb = list(struct.unpack_from('<20I', code, a_sph)), list(struct.unpack_from('<20I', code, b_sph))
     sph = [sb[0] | sa[0] & ~(0xf << 10)] + [max(sa[i] & 0xffffff, sb[i] & 0xffffff) | sb[i] & ~0xffffff for i in (1, 2, 3)] + [sb[4]] + [sa[i] | sb[i] for i in range(5, 20)]
     a = bytearray(code[a_sph + 0x50:a_end]); b = code[b_sph + 0x50:b_end]
