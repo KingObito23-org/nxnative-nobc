@@ -495,7 +495,7 @@ workflows:
            p=[x for x in e["params"] if "[[stage_in]]" in x]
            if not f or not p or f.group(2) not in ("m_72","m_76") or not (("m_77 [[color(0)]]" in msl and "m_79 [[color(2)]]" in msl) or ("m_83 [[color(0)]]" in msl and "m_85 [[color(2)]]" in msl)): return "" # be4c29f97ef194d0_b 160957afaa7ca329_b only
            return ""
-           def albedo_viz(msl):
+          def albedo_viz(msl):
            if os.environ.get("DM_NNK_LOCN0_WHITE")!="1": return msl
            be="m_77 [[color(0)]]" in msl and "_533" in msl and "fp_t_tcb_C" in msl
            nk="m_83 [[color(0)]]" in msl and "_153" in msl and "fp_t_tcb_C" in msl
