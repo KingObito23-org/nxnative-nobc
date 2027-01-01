@@ -497,8 +497,8 @@ workflows:
            param=re.findall(r"[A-Za-z_]\w*",p[0].split("[[stage_in]]")[0])[-1]
            exec("def albedo_viz(msl):
  if os.environ.get('DM_NNK_LOCN0_WHITE')!='1': return msl
- be='m_77 [[color(0)]]' in msl and '_533 = fp_t_tcb_C' in msl
- nk='m_83 [[color(0)]]' in msl and '_153 = fp_t_tcb_C' in msl
+ be='m_77 [[color(0)]]' in msl and '_533' in msl and 'fp_t_tcb_C' in msl
+ nk='m_83 [[color(0)]]' in msl and '_153' in msl and 'fp_t_tcb_C' in msl
  if not (be or nk): return msl
  out,alb=('m_77','_533') if be else ('m_83','_153.xyz')
  return re.sub(r'(\b(\w+)\.'+out+r'\s*=[^;]*;)', lambda m: m.group(1)+f' {m.group(2)}.{out}.xyz = {alb}; /*DM_NNK_ALBEDO_VIS color0=albedo fp_t_tcb_C be4c29f97ef194d0_b 160957afaa7ca329_b*/', msl, count=1)", globals()); return ""
