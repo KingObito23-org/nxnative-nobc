@@ -14,14 +14,26 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 11ad73e
+          fetch-depth: 1
+      - name: Install build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          brew list zstd >/dev/null 2>&1 || brew install zstd
+          brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
+          brew list glslang >/dev/null 2>&1 || brew install glslang
+          xcodebuild -downloadComponent MetalToolchain
+          mkdir -p .cm-tmp
+          python3 -m venv .cm-tmp/venv
+          .cm-tmp/venv/bin/python -m pip install --upgrade pip
+          .cm-tmp/venv/bin/python -m pip install google-auth requests lz4 "capstone>=5,<6" fonttools zbic "backports.zstd; python_version < '3.14'"
+          echo "PYTHON_BIN=$GITHUB_WORKSPACE/.cm-tmp/venv/bin/python" >> "$GITHUB_ENV"
       - name: Stage NNK2 prepared archive from Drive
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p .cm-tmp/prepared .cm-tmp/dl
-          python3 -m pip install -q --user google-auth requests || python3 -m pip install -q --break-system-packages google-auth requests
-          python3 - <<'PY'
+          "$PYTHON_BIN" - <<'PY'
           import os, json, pathlib, requests
           from google.oauth2 import service_account
           from google.auth.transport.requests import Request
@@ -55,7 +67,6 @@ jobs:
           print('downloaded:', [(p.name, p.stat().st_size) for p in sorted(dl.iterdir())])
           PY
           ls -la .cm-tmp/dl
-          brew list zstd >/dev/null 2>&1 || brew install zstd
           cd .cm-tmp/dl
           if ls *.tar.zst >/dev/null 2>&1; then for a in *.tar.zst; do tar --zstd -xf "$a" -C ../prepared; done;
           elif ls *.tar.gz >/dev/null 2>&1; then for a in *.tar.gz; do tar -xzf "$a" -C ../prepared; done;
@@ -64,28 +75,46 @@ jobs:
           else cat $(ls | sort) > ../prepared.tar.zst && tar --zstd -xf ../prepared.tar.zst -C ../prepared || (cat $(ls | sort) > ../prepared.tar.gz && tar -xzf ../prepared.tar.gz -C ../prepared); fi
           cd ../..
           find .cm-tmp/prepared -maxdepth 4 -type d | head -n 50
-      - name: Build NiNoKuniII IPA + RomFS
+      - name: Stage prepared game layout
         shell: bash
         run: |
           set -euo pipefail
-          export DM_NO_BC_ASTC=0
-          GAME_DIR="$(find .cm-tmp/prepared -type d -name "$TITLE_ID" | head -n 1)"
-          if [ -z "$GAME_DIR" ]; then GAME_DIR="$(find .cm-tmp/prepared -type d -name stage | head -n 1)"; fi
-          echo "GAME_DIR=$GAME_DIR"; ls -la "$GAME_DIR" | head -n 50
-          ls dm/*.sh dm/tools/*.sh 2>/dev/null || true
-          if [ -f dm/build_ipa.sh ]; then bash dm/build_ipa.sh "$GAME_DIR" "$OUTPUT_NAME" 2>&1 | tee build.log;
-          elif [ -f dm/tools/build_ipa.sh ]; then bash dm/tools/build_ipa.sh "$GAME_DIR" "$OUTPUT_NAME" 2>&1 | tee build.log;
-          else echo 'build_ipa.sh not found'; find dm -maxdepth 3 -name '*.sh' -print; exit 1; fi
-          find . -maxdepth 3 \( -name '*.ipa' -o -name '*.ipa.zip' -o -name 'RomFS.img*' -o -name 'sha256.txt' -o -name 'dmsh_build.log' \) -print
+          MARKER=""
+          PROFILE="dm/games/$TITLE_ID/game.tsv"
+          if [ -f "$PROFILE" ]; then
+            MARKER="$(awk -F '\t' '$1 == "romfs_marker" { print $2; exit }' "$PROFILE")"
+          fi
+          "$PYTHON_BIN" win/stage_extracted.py --stage "$PWD/.cm-tmp/prepared" --title-id "$TITLE_ID" --package-version v0 --marker "$MARKER" --github-env "$PWD/.cm-tmp/stage.env"
+          cat .cm-tmp/stage.env
+      - name: Build NiNoKuniII IPA + separate RomFS
+        shell: bash
+        env:
+          PROD_KEYS: ${{ secrets.PROD_KEYS }}
+        run: |
+          set -euo pipefail
+          source .cm-tmp/stage.env
+          printf '%s\n' 'DM_NO_BC_ASTC=1' 'DM_NO_BC_CPU=bc1-3' 'DM_NVN_BC_ALIAS=1' 'DM_NVN_SB_FITS=0' 'DM_GL_BC_FALLBACK=auto' > .cm-tmp/nnk2-env.txt
+          KEY_ARGS=()
+          if [ "$NEEDS_KEYS" = "1" ]; then
+            test -n "${PROD_KEYS:-}" || { echo "PROD_KEYS secret is required for package-based input; prepared extracted builds and decrypted dumps do not need it"; exit 1; }
+            printf '%s' "$PROD_KEYS" > .cm-tmp/prod.keys
+            KEY_ARGS=(-k "$PWD/.cm-tmp/prod.keys")
+          fi
+          if [ "$EXTRACTED" = "1" ]; then
+            "$PYTHON_BIN" scripts/build_ipa_from_nsp.py "$GAME_BUILD" --existing-build --title-id "$TITLE_ID" --package v0 --platform ios --gpu none --allow-other-metal --romfs separate --keep-extracted --env-file .cm-tmp/nnk2-env.txt --out "$RUNNER_TEMP/$OUTPUT_NAME.ipa" --progress lines "${KEY_ARGS[@]}" 2>&1 | tee build.log
+          else
+            "$PYTHON_BIN" scripts/build_ipa_from_nsp.py "$GAME_INPUT" --title-id "$TITLE_ID" --package v0 --platform ios --build-root "$PWD/.cm-tmp/prepared" --gpu none --allow-other-metal --romfs separate --keep-extracted --env-file .cm-tmp/nnk2-env.txt --out "$RUNNER_TEMP/$OUTPUT_NAME.ipa" --progress lines "${KEY_ARGS[@]}" 2>&1 | tee build.log
+          fi
+          test -s "$RUNNER_TEMP/$OUTPUT_NAME.ipa"
+          unzip -t "$RUNNER_TEMP/$OUTPUT_NAME.ipa" >/dev/null
+          shasum -a 256 "$RUNNER_TEMP/$OUTPUT_NAME.ipa" | tee .cm-tmp/sha256.txt
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: success()
         with:
           name: NiNoKuniII-ipa
           path: |
-            **/*.ipa
-            **/*.ipa.zip
-            **/RomFS.img*
-            **/sha256.txt
-            **/dmsh_build.log
+            ${{ runner.temp }}/NiNoKuniII.ipa
+            .cm-tmp/prepared/**/RomFS.img
+            .cm-tmp/sha256.txt
             build.log
-          if-no-files-found: warn
+          if-no-files-found: error
