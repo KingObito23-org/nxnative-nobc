@@ -23,6 +23,7 @@ jobs:
           brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
           brew list glslang >/dev/null 2>&1 || brew install glslang
           xcodebuild -downloadComponent MetalToolchain
+          mkdir -p .cm-tmp
           python3 -m venv .cm-tmp/venv
           .cm-tmp/venv/bin/python -m pip install --upgrade pip
           .cm-tmp/venv/bin/python -m pip install google-auth requests lz4 "capstone>=5,<6" fonttools zbic "backports.zstd; python_version < '3.14'"
@@ -32,7 +33,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p .cm-tmp/prepared .cm-tmp/dl
-          python3 - <<'PY'
+          "$PYTHON_BIN" - <<'PY'
           import os, json, pathlib, requests
           from google.oauth2 import service_account
           from google.auth.transport.requests import Request
@@ -108,7 +109,7 @@ jobs:
           unzip -t "$RUNNER_TEMP/$OUTPUT_NAME.ipa" >/dev/null
           shasum -a 256 "$RUNNER_TEMP/$OUTPUT_NAME.ipa" | tee .cm-tmp/sha256.txt
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: success()
         with:
           name: NiNoKuniII-ipa
           path: |
