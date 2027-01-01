@@ -501,7 +501,7 @@ workflows:
            nk="m_83 [[color(0)]]" in msl and "_153" in msl and "fp_t_tcb_C" in msl
            if not (be or nk): return msl
             out,alb=("m_77","_533") if be else ("m_83","_153.xyz")
-           return re.sub(r"((\w+)\."+out+r"\s*=[^;]*;)", lambda m: m.group(1)+f" {m.group(2)}.{out}.xyz = {alb}; /*DM_NNK_ALBEDO_VIS color0=albedo fp_t_tcb_C be4c29f97ef194d0_b 160957afaa7ca329_b*/", msl, count=1)", globals()); return ""
+           return re.sub(r"((\w+)\."+out+r"\s*=[^;]*;)", lambda m: m.group(1)+" "+m.group(2)+"."+out+".xyz = "+alb+"; /*DM_NNK_ALBEDO_VIS*/", msl, count=1)"
                                     ' | sed 's/^          //' >> dm/gfx/tools/dmsh_alpha.py; perl -i -pe 's/return dm_r;/{locn0_white(msl,e)} return dm_r;/' dm/gfx/tools/dmsh_alpha.py; perl -i -pe 's/return dm_body_\{e\["name"\]\}\(\{e\["args"\]\}\);/auto dm_r = dm_body_{e["name"]}({e["args"]}); {dmsh_alpha.locn0_white(msl,e)} return dm_r;/' dm/gfx/tools/dmsh_side.py; perl -i -pe 's/def unit\(msl\):/def unit(msl):
                     msl = dmsh_alpha.albedo_viz(msl)/' dm/gfx/tools/dmsh_side.py; grep -n 'DM_NNK_ALBEDO_VIS\|albedo_viz\|locn0_white' dm/gfx/tools/dmsh_alpha.py dm/gfx/tools/dmsh_side.py; grep -n 'nk2_bc7_fallback' dm/gfx/nvn/nvn_mtl.m; grep -n 'DM_NO_BC_ASTC' dm/gfx/nvn/nvn_mtl.m; grep -n 'p\[7\]=0x3f800000' dm/gfx/nvn/nvn_mtl.m; grep -n 'layouts\[30\].*48' dm/gfx/nvn/nvn_mtl.m; grep -n 'offset=(a==1)?32:16' dm/gfx/nvn/nvn_mtl.m; grep -n 'c.xyz = select(c.xyz' dm/gfx/tools/dmsh_rewrite.py; cat .cm-tmp/nnk-env.txt; grep -x 'DM_NO_BC_ASTC=1' .cm-tmp/nnk-env.txt; perl -i -pe 's/omap&8/0/g' dm/gfx/nvn/nvn_mtl.m
                     perl -i -pe 's/alphaToCoverageEnabled = [^;]+/alphaToCoverageEnabled = NO/g' dm/gfx/nvn/nvn_mtl.m
