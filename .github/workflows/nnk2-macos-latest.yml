@@ -69,6 +69,15 @@ jobs:
         run: |
           set -euo pipefail
           export DM_NO_BC_ASTC=0
+          # Apply the Ni no Kuni II Metal vertex-constant/layout fix used by the repo's CodeMagic build.
+          perl -0777 -i -pe 's/(vertex_constants\\s*\\([^)]*\\)\\s*\\{.*?\\bb\\s*=[^;]+;)/$1 uint32_t *p=(uint32_t*)b.contents; p[7]=0x3f800000; p[8]=p[9]=p[10]=p[11]=0x3f800000;/s' dm/gfx/nvn/nvn_mtl.m
+          perl -i -pe 's/(vd\\.layouts\\[30\\]\\.stride\\s*=\\s*)32/${1}48/g' dm/gfx/nvn/nvn_mtl.m
+          perl -i -pe 's/if\\(!ka\\.fmt\\) vd\\.attributes\\[at\\]\\.offset=16;/if(!ka.fmt) vd.attributes[at].offset=(a==1)?32:16;/g' dm/gfx/nvn/nvn_mtl.m
+          perl -i -pe 's/omap&8/0/g' dm/gfx/nvn/nvn_mtl.m
+          perl -i -pe 's/alphaToCoverageEnabled = [^;]+/alphaToCoverageEnabled = NO/g' dm/gfx/nvn/nvn_mtl.m
+          grep -n 'p\\[7\\]=0x3f800000' dm/gfx/nvn/nvn_mtl.m
+          grep -n 'layouts\\[30\\].*48' dm/gfx/nvn/nvn_mtl.m
+          grep -n 'offset=(a==1)?32:16' dm/gfx/nvn/nvn_mtl.m
           GAME_DIR="$(find .cm-tmp/prepared -type d -name "$TITLE_ID" | head -n 1)"
           if [ -z "$GAME_DIR" ]; then GAME_DIR="$(find .cm-tmp/prepared -type d -name stage | head -n 1)"; fi
           echo "GAME_DIR=$GAME_DIR"; ls -la "$GAME_DIR" | head -n 50
