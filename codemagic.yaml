@@ -493,7 +493,7 @@ workflows:
            if not st: return ""
            f=re.search(r"(float|half)(?:3|4)\s+(\w+)\s*\[\[user\(locn0\)\]\]",st.group(1))
            p=[x for x in e["params"] if "[[stage_in]]" in x]
-           if not f or not p or f.group(2) not in ("m_72","m_76") or "m_83 [[color(0)]]" not in msl or "m_85 [[color(2)]]" not in msl or "m_87 [[color(3)]]" not in msl: return "" # be4c29f97ef194d0_b 160957afaa7ca329_b only
+           if not f or not p or f.group(2) not in ("m_72","m_76") or not (("m_77 [[color(0)]]" in msl and "m_79 [[color(2)]]" in msl) or ("m_83 [[color(0)]]" in msl and "m_85 [[color(2)]]" in msl)): return "" # be4c29f97ef194d0_b 160957afaa7ca329_b only
            param=re.findall(r"[A-Za-z_]\w*",p[0].split("[[stage_in]]")[0])[-1]
            return f"{param}.{f.group(2)}.xyz = {f.group(1)}3(1.0f); /*DM_NNK_LOCN0_WHITE locn0.xyz=1.0*/ "
                               ' | sed 's/^          //' >> dm/gfx/tools/dmsh_alpha.py; perl -i -pe 's/\{e\["ret"\]\} dm_r = dm_body_/{locn0_white(msl,e)}{e["ret"]} dm_r = dm_body_/' dm/gfx/tools/dmsh_alpha.py; perl -i -pe 's/return dm_body_\{e\["name"\]\}/{dmsh_alpha.locn0_white(msl,e)}return dm_body_{e["name"]}/' dm/gfx/tools/dmsh_side.py; grep -n 'DM_NNK_LOCN0_WHITE\|locn0_white' dm/gfx/tools/dmsh_alpha.py dm/gfx/tools/dmsh_side.py; grep -n 'nk2_bc7_fallback' dm/gfx/nvn/nvn_mtl.m; grep -n 'DM_NO_BC_ASTC' dm/gfx/nvn/nvn_mtl.m; grep -n 'p\[7\]=0x3f800000' dm/gfx/nvn/nvn_mtl.m; grep -n 'layouts\[30\].*48' dm/gfx/nvn/nvn_mtl.m; grep -n 'offset=(a==1)?32:16' dm/gfx/nvn/nvn_mtl.m; grep -n 'c.xyz = select(c.xyz' dm/gfx/tools/dmsh_rewrite.py; cat .cm-tmp/nnk-env.txt; grep -x 'DM_NO_BC_ASTC=1' .cm-tmp/nnk-env.txt; perl -i -pe 's/omap&8/0/g' dm/gfx/nvn/nvn_mtl.m
