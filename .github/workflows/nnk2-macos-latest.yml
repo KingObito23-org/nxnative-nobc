@@ -68,6 +68,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # The shell export alone is not retained by the iOS app. Bundle the
+          # same A/B setting so main.m loads it from dm/env.txt at runtime.
+          printf 'DM_NO_BC_ASTC=0\n' > .cm-tmp/nnk2-env.txt
+          export DM_ENV_FILE="$PWD/.cm-tmp/nnk2-env.txt"
           export DM_NO_BC_ASTC=0
           GAME_DIR="$(find .cm-tmp/prepared -type d -name "$TITLE_ID" | head -n 1)"
           if [ -z "$GAME_DIR" ]; then GAME_DIR="$(find .cm-tmp/prepared -type d -name stage | head -n 1)"; fi
