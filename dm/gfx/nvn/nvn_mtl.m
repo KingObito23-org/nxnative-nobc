@@ -7585,9 +7585,20 @@ static int bc_unpack(uint32_t nvn_fmt, uint32_t *pf, int *bpp) { return no_bc() 
 static int keep_on(void);
 static int astc_mode(void) {
     static int v = -1;
-    if (v < 0) { const char *e = getenv("DM_NO_BC_ASTC"); v = !e || !*e || !strcmp(e, "all") ? 2 : (!strcmp(e, "bc1") ? 1 : !strcmp(e, "bc123") ? 3 : (!strcmp(e, "0") ? 0 : 2));
-        MLOG("no BC: DM_NO_BC_ASTC=%s: %s%s", e && *e ? e : "(unset) all", v == 2 ? "BC1, BC2, BC3 and BC7 are stored as ASTC 4x4 (8 bits per texel), BC4 / BC5 / BC6H and 3D textures decompressed" : v == 3 ? "BC1, BC2 and BC3 are stored as ASTC 4x4, BC7 and every other BC format decompressed" : v == 1 ? "BC1 is stored as ASTC 4x4, every other BC format decompressed" : "every BC format is decompressed to RGBA8 / R8 / RG8 / RGBA16F",
-             v && !keep_on() ? " (DM_NO_BC_ASTC_KEEP=0: the BC3 keep table is ignored)" : ""); }
+    if (v < 0) {
+        const char *e = getenv("DM_NO_BC_ASTC");
+        // Ni no Kuni II (0100BE7013E06000): use the BC7-decompressed path on
+        // GPUs without native BC support. BC1–3 remain on compact ASTC.
+        // Explicit supported values (all, bc123, bc1, 0) still override this.
+        int nk2_bc7_fallback = DM_GAME_PROGRAM_ID == 0x0100BE7013E06000ULL
+            && (!e || !*e || !strcmp(e, "1"));
+        v = nk2_bc7_fallback ? 3 : (!e || !*e || !strcmp(e, "all") ? 2
+            : (!strcmp(e, "bc1") ? 1 : !strcmp(e, "bc123") ? 3 : (!strcmp(e, "0") ? 0 : 2)));
+        MLOG("no BC: DM_NO_BC_ASTC=%s%s: %s%s", e && *e ? e : "(unset) all",
+             nk2_bc7_fallback ? " (Ni no Kuni II profile: BC7 decompressed)" : "",
+             v == 2 ? "BC1, BC2, BC3 and BC7 are stored as ASTC 4x4 (8 bits per texel), BC4 / BC5 / BC6H and 3D textures decompressed" : v == 3 ? "BC1, BC2 and BC3 are stored as ASTC 4x4, BC7 and every other BC format decompressed" : v == 1 ? "BC1 is stored as ASTC 4x4, every other BC format decompressed" : "every BC format is decompressed to RGBA8 / R8 / RG8 / RGBA16F",
+             v && !keep_on() ? " (DM_NO_BC_ASTC_KEEP=0: the BC3 keep table is ignored)" : "");
+    }
     return v;
 }
 static uint64_t *g_keep_keys; static size_t g_keep_n;   // sorted keys of the BC3 keep table
