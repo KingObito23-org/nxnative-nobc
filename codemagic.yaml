@@ -429,7 +429,7 @@ workflows:
           set -euxo pipefail
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
-          ls -d /Applications/Xcode*.app; sudo xcode-select -s /Applications/Xcode_27.2.app/Contents/Developer; export DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer; echo DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer >> "$CM_ENV"; echo DM_NNK_XCODE272; xcodebuild -version; xcodebuild -version | grep -q 'Xcode 27.2'; rm -rf "$HOME/Library/Developer/Xcode/DerivedData" "$HOME/Library/Caches/com.apple.dt.Xcode" .cm-tmp/dump; echo DM_NNK_NOCACHE; cmake --version || brew install cmake
+          ls -d /Applications/Xcode*.app; sudo xcode-select -s /Applications/Xcode-27.2.app/Contents/Developer; export DEVELOPER_DIR=/Applications/Xcode-27.2.app/Contents/Developer; echo DEVELOPER_DIR=/Applications/Xcode-27.2.app/Contents/Developer >> "$CM_ENV"; echo DM_NNK_XCODE272; xcodebuild -version; xcodebuild -version | grep -q 'Xcode 27.2'; rm -rf "$HOME/Library/Developer/Xcode/DerivedData" "$HOME/Library/Caches/com.apple.dt.Xcode" .cm-tmp/dump; echo DM_NNK_NOCACHE; cmake --version || brew install cmake
           python3 --version
           command -v 7z || brew install sevenzip
       - name: Fetch NSP and update from Drive
